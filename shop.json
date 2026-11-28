@@ -1,6 +1,6 @@
 {
   "name": "Ароматно и точка",
-  "manager": "@aromatno_manager",
+  "manager": "@max_realt",
   "currency": "₽",
   "order_api": "https://aromatbot.netlify.app/api/order",
   "price_markup_percent": 10,
