@@ -554,9 +554,13 @@
       setTimeout(() => tg.sendData(data), 900); // Telegram закроет приложение и передаст заказ боту
       return;
     }
+    if (inTelegram && tg.initData && S.shop.order_api) {
+      // открыто кнопкой под сообщением или из меню: отправляем через посредника (Netlify)
+      sendViaApi(payload);
+      return;
+    }
     if (inTelegram) {
-      // открыто кнопкой под сообщением: так Telegram не разрешает отправить заказ боту.
-      // Запоминаем заказ и просим открыть магазин кнопкой под полем ввода — он откроется сразу на подтверждении.
+      // посредник не настроен: просим открыть магазин кнопкой под полем ввода — заказ откроется готовым
       save(PENDING_KEY, true);
       tg.showPopup({
         title: "Последний шаг",
@@ -569,6 +573,27 @@
     console.log("order payload", payload);
     S.cart = {}; save(CART_KEY, S.cart); updateCartUI();
     showDone();
+  }
+
+  async function sendViaApi(payload) {
+    const btn = document.querySelector(".screen.in:last-child .submit");
+    if (btn) { btn.disabled = true; btn.textContent = "Отправляем заказ…"; }
+    try {
+      const r = await fetch(S.shop.order_api, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initData: tg.initData, order: payload }),
+      });
+      const res = await r.json().catch(() => ({}));
+      if (!r.ok || !res.ok) throw new Error(res.error || "Сервер не ответил");
+      haptic("success");
+      S.cart = {}; save(CART_KEY, S.cart); save(PENDING_KEY, false); updateCartUI();
+      showDone();
+    } catch (e) {
+      haptic("error");
+      if (btn) { btn.disabled = false; btn.textContent = "Попробовать ещё раз"; }
+      tg.showAlert(`Заказ не отправлен: ${e.message}. Проверьте интернет и попробуйте ещё раз.`);
+    }
   }
 
   function showDone() {

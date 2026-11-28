@@ -1,0 +1,5 @@
+# Netlify нужен только для функции приёма заказов (netlify/functions/order.mjs).
+# Сам магазин публикуется на GitHub Pages.
+[build]
+  publish = "webapp"
+  functions = "netlify/functions"
