@@ -43,6 +43,10 @@ def money(n: int) -> str:
     return f"{n:,}".replace(",", " ") + " ₽"
 
 
+def shop_button() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=BTN_SHOP, web_app=WebAppInfo(url=config.WEBAPP_URL))]])
+
+
 def menu() -> ReplyKeyboardMarkup:
     # Заказ из мини-приложения Telegram передаёт боту, только если оно открыто кнопкой клавиатуры
     return ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True, keyboard=[
@@ -59,11 +63,13 @@ async def start(message: Message):
     shop = await catalog.shop()
     text = (f"Здравствуйте{', ' + escape(u.first_name) if u.first_name else ''}!\n\n"
             f"<b>{escape(shop['name'])}</b> — оригинальная парфюмерия: от пробника 2 мл до полного флакона.\n\n"
-            f"Нажмите «{BTN_SHOP}» внизу, выберите аромат и объём — доставим курьером, в пункт выдачи или почтой.")
+            "Выберите аромат и объём — доставим курьером, в пункт выдачи или почтой.")
     if LOGO.exists():
-        await message.answer_photo(FSInputFile(LOGO), caption=text, reply_markup=menu())
+        await message.answer_photo(FSInputFile(LOGO), caption=text, reply_markup=shop_button())
     else:
-        await message.answer(text, reply_markup=menu())
+        await message.answer(text, reply_markup=shop_button())
+    # клавиатура с той же кнопкой: только из неё Telegram позволяет отправить заказ боту
+    await message.answer(f"Магазин всегда под рукой — кнопка «{BTN_SHOP}» под полем ввода 👇", reply_markup=menu())
 
 
 @router.message(F.text == BTN_HELP)

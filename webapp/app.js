@@ -9,6 +9,7 @@
   const PAGE = 24;
   const CART_KEY = "aromat_cart_v1";
   const FORM_KEY = "aromat_form_v1";
+  const PENDING_KEY = "aromat_pending_v1";
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const h = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
@@ -68,6 +69,7 @@
     applyFilters();
     updateCartUI();
     setTimeout(() => $("#splash").classList.add("gone"), 350);
+    resumePendingCheckout();
     const start = new URLSearchParams(location.search).get("p") || (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param);
     if (start && S.byId.has(+String(start).replace(/\D/g, ""))) openProduct(+String(start).replace(/\D/g, ""));
   }
@@ -82,6 +84,21 @@
     if (!S.chunks.has(item.chunk)) S.chunks.set(item.chunk, getJSON(`data/p/${item.chunk}.json`));
     const chunk = await S.chunks.get(item.chunk);
     return chunk[item.id];
+  }
+
+  // магазин открыт кнопкой под полем ввода после попытки оформить заказ — сразу ведём к подтверждению
+  function resumePendingCheckout() {
+    if (!inTelegram || tg.initDataUnsafe.query_id) return;
+    const go = () => {
+      if (!cartCount()) return;
+      save(PENDING_KEY, false);
+      openCart();
+      setTimeout(() => { openCheckout(); toast("Проверьте данные и подтвердите заказ"); }, 380);
+    };
+    if (load(PENDING_KEY, false)) { go(); return; }
+    try {
+      if (tg.isVersionAtLeast("6.9")) tg.CloudStorage.getItem(PENDING_KEY, (err, v) => { if (!err && v === "true") setTimeout(go, 300); });
+    } catch (e) { /* старый клиент */ }
   }
 
   function restoreCloudCart() {
@@ -530,17 +547,19 @@
     if (canSend) {
       if (data.length > 4000) { toast("Слишком большой заказ — разделите его на два"); return; }
       haptic("success");
-      S.cart = {}; save(CART_KEY, S.cart);
+      S.cart = {}; save(CART_KEY, S.cart); save(PENDING_KEY, false);
       tg.sendData(data); // Telegram закроет приложение, бот пришлёт подтверждение в чат
       return;
     }
     if (inTelegram) {
-      // открыто через меню или ссылку: так Telegram не разрешает отправить данные боту
+      // открыто кнопкой под сообщением: так Telegram не разрешает отправить заказ боту.
+      // Запоминаем заказ и просим открыть магазин кнопкой под полем ввода — он откроется сразу на подтверждении.
+      save(PENDING_KEY, true);
       tg.showPopup({
-        title: "Откройте магазин из чата",
-        message: "Чтобы отправить заказ, закройте окно и нажмите кнопку «Открыть магазин» под полем ввода в чате с ботом. Корзина сохранится.",
-        buttons: [{ id: "close", type: "default", text: "Закрыть магазин" }, { type: "cancel" }],
-      }, (id) => { if (id === "close") tg.close(); });
+        title: "Последний шаг",
+        message: "Нажмите «Продолжить», затем кнопку «🛍 Открыть магазин» под полем ввода в чате. Заказ откроется готовым — останется подтвердить.",
+        buttons: [{ id: "go", type: "default", text: "Продолжить" }, { type: "cancel", text: "Отмена" }],
+      }, (id) => { if (id === "go") tg.close(); else save(PENDING_KEY, false); });
       return;
     }
     // обычный браузер: показываем, что ушло бы боту
