@@ -78,6 +78,7 @@ export async function buildOrder(payload, user) {
       comment: String(payload.c || "").slice(0, 500),
     },
     notes: [...new Set(notes)],
+    manager: String(shop.manager || "").trim().replace(/^@/, "").replace(/^https?:\/\/t\.me\//, ""),
   };
 }
 
@@ -118,7 +119,7 @@ export default async (req) => {
   try { built = await buildOrder(body.order || {}, user); } catch (e) {
     return json(400, { ok: false, error: e.message === "empty" ? "Товары из корзины закончились" : "Каталог недоступен" });
   }
-  const { order, notes } = built;
+  const { order, notes, manager } = built;
   const kb = (no) => ({ inline_keyboard: [
     [{ text: STATUSES.accepted, callback_data: `os:${user.id}:${no}:accepted` }, { text: STATUSES.shipped, callback_data: `os:${user.id}:${no}:shipped` }],
     [{ text: STATUSES.done, callback_data: `os:${user.id}:${no}:done` }, { text: STATUSES.cancelled, callback_data: `os:${user.id}:${no}:cancelled` }],
@@ -133,7 +134,8 @@ export default async (req) => {
   if (!delivered) return json(502, { ok: false, error: "Не удалось передать заказ менеджеру" });
   try {
     await tg("sendMessage", { chat_id: user.id, parse_mode: "HTML",
-      text: `✅ <b>Заказ №${order.no} оформлен</b>\n\nМенеджер свяжется с вами для уточнения деталей.${notes.length ? "\n\n" + notes.join("\n") : ""}` });
+      text: `✅ <b>Заказ №${order.no} оформлен</b>\n\nМенеджер свяжется с вами для уточнения деталей.${notes.length ? "\n\n" + notes.join("\n") : ""}`,
+      ...(manager ? { reply_markup: { inline_keyboard: [[{ text: "💬 Написать менеджеру", url: `https://t.me/${manager}` }]] } } : {}) });
   } catch (e) { console.error("customer", e.message); }
   return json(200, { ok: true, no: order.no });
 };

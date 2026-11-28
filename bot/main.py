@@ -47,6 +47,13 @@ def shop_button() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=BTN_SHOP, web_app=WebAppInfo(url=config.WEBAPP_URL))]])
 
 
+def manager_button(shop: dict) -> InlineKeyboardMarkup | None:
+    handle = str(shop.get("manager", "")).strip().lstrip("@").replace("https://t.me/", "")
+    if not handle:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💬 Написать менеджеру", url=f"https://t.me/{handle}")]])
+
+
 def menu() -> ReplyKeyboardMarkup:
     # Заказ из мини-приложения Telegram передаёт боту, только если оно открыто кнопкой клавиатуры
     return ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True, keyboard=[
@@ -81,7 +88,7 @@ async def help_(message: Message):
     await message.answer(
         f"<b>Как заказать</b>\n1. Нажмите «{BTN_SHOP}»\n2. Выберите аромат и объём, добавьте в корзину\n"
         f"3. Оформите заказ — менеджер свяжется для подтверждения и оплаты\n\n<b>Доставка</b>\n{ways}{free}\n\n"
-        f"Вопросы: {escape(shop.get('manager', ''))}", reply_markup=menu())
+        f"Вопросы: {escape(shop.get('manager', ''))}", reply_markup=manager_button(shop) or menu())
 
 
 async def build_order(payload: dict, user) -> tuple[dict, list[str]]:
@@ -158,8 +165,10 @@ async def web_app_order(message: Message, bot: Bot):
         await message.answer("Не получилось принять заказ. Попробуйте ещё раз или напишите менеджеру.", reply_markup=menu())
         return
     extra = ("\n\n" + "\n".join(notes)) if notes else ""
+    shop = await catalog.shop()
     await message.answer(f"✅ <b>Заказ №{order['no']} оформлен</b>\n\n"
-                         f"Менеджер свяжется с вами для уточнения деталей.{extra}", reply_markup=menu())
+                         f"Менеджер свяжется с вами для уточнения деталей.{extra}",
+                         reply_markup=manager_button(shop) or menu())
     targets = [config.ORDERS_CHAT_ID] if config.ORDERS_CHAT_ID else config.ADMIN_IDS
     if not targets:
         log.error("Заказ %s некому отправить: задайте ADMIN_IDS", order["no"])

@@ -143,6 +143,8 @@
     $("#brandsBtn").addEventListener("click", openBrands);
     $("#brandFilterClear").addEventListener("click", () => { S.brand = null; applyFilters(); });
     $("#cartBtn").addEventListener("click", openCart);
+    $("#managerBtn").addEventListener("click", contactManager);
+    $("#managerBtn").hidden = !S.shop.manager;
     $("#cartPill").addEventListener("click", openCart);
     $("#grid").addEventListener("click", (e) => {
       const card = e.target.closest(".card");
@@ -596,11 +598,25 @@
     }
   }
 
+  function managerLink() {
+    const m = String(S.shop.manager || "").trim().replace(/^@/, "").replace(/^https?:\/\/t\.me\//, "");
+    return m ? `https://t.me/${m}` : "";
+  }
+  function contactManager() {
+    const url = managerLink();
+    if (!url) return;
+    haptic("light");
+    if (inTelegram) tg.openTelegramLink(url); else window.open(url, "_blank", "noopener");
+  }
+
   function showDone() {
+    $("#toast").classList.remove("show");
     const el = push(screen("", `<div class="done"><img src="assets/emblem.png" alt=""><h2>Заказ оформлен</h2>
       <p>Менеджер свяжется с вами для уточнения деталей.</p></div>`,
-      `<button class="btn-gold">Вернуться в каталог</button>`));
+      `<button class="btn-gold">Вернуться в каталог</button>${managerLink() ? `<button class="btn-line">Написать менеджеру</button>` : ""}`));
     $(".bar .btn-gold", el).addEventListener("click", popAll);
+    const line = $(".bar .btn-line", el);
+    if (line) line.addEventListener("click", contactManager);
   }
 
   let toastTimer;

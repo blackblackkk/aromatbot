@@ -50,6 +50,7 @@ img { display: block; }
 .home { padding: calc(14px + var(--safe-t)) 16px calc(110px + var(--safe-b)); max-width: 640px; margin: 0 auto; }
 .top { display: flex; align-items: center; justify-content: space-between; height: 48px; }
 .top-word { height: 34px; width: auto; }
+.top-actions { display: flex; gap: 2px; margin-right: -8px; }
 .icon-btn { position: relative; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; }
 .icon-btn svg { width: 24px; height: 24px; fill: none; stroke: var(--gold-light); stroke-width: 1.4; stroke-linejoin: round; }
 .badge {
@@ -162,6 +163,11 @@ img { display: block; }
 }
 .btn-gold:active { transform: scale(.985); }
 .btn-gold:disabled { opacity: .45; }
+.btn-line {
+  display: flex; align-items: center; justify-content: center; width: 100%; max-width: 608px;
+  margin: 10px auto 0; height: 50px; border-radius: 16px; border: 1px solid var(--line);
+  color: var(--gold-light); font-size: 16px;
+}
 
 /* ---------- карточка товара ---------- */
 .gallery {
