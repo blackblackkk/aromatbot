@@ -158,9 +158,8 @@ async def web_app_order(message: Message, bot: Bot):
         await message.answer("Не получилось принять заказ. Попробуйте ещё раз или напишите менеджеру.", reply_markup=menu())
         return
     extra = ("\n\n" + "\n".join(notes)) if notes else ""
-    await message.answer(f"🎉 Спасибо! Заказ принят.\n\n{order_text(order)}{extra}\n\n"
-                         "Менеджер свяжется с вами для подтверждения и оплаты. "
-                         "Об изменении статуса заказа бот сообщит здесь.", reply_markup=menu())
+    await message.answer(f"✅ <b>Заказ №{order['no']} оформлен</b>\n\n"
+                         f"Менеджер свяжется с вами для уточнения деталей.{extra}", reply_markup=menu())
     targets = [config.ORDERS_CHAT_ID] if config.ORDERS_CHAT_ID else config.ADMIN_IDS
     if not targets:
         log.error("Заказ %s некому отправить: задайте ADMIN_IDS", order["no"])

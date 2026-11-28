@@ -3,7 +3,9 @@
   "use strict";
 
   const tg = window.Telegram && window.Telegram.WebApp;
-  const inTelegram = !!(tg && tg.initData);
+  // При запуске кнопкой клавиатуры Telegram не передаёт initData, поэтому определяем по платформе
+  const inTelegram = !!(tg && tg.platform && tg.platform !== "unknown");
+  const initUnsafe = (tg && tg.initDataUnsafe) || {};
   const IMG_THUMB = "https://cdn.aroma-butik.ru/images/categories/goods_new/";
   const IMG_FULL = "https://cdn.aroma-butik.ru/images/categories/goods_full/";
   const PAGE = 24;
@@ -70,7 +72,7 @@
     updateCartUI();
     setTimeout(() => $("#splash").classList.add("gone"), 350);
     resumePendingCheckout();
-    const start = new URLSearchParams(location.search).get("p") || (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param);
+    const start = new URLSearchParams(location.search).get("p") || initUnsafe.start_param;
     if (start && S.byId.has(+String(start).replace(/\D/g, ""))) openProduct(+String(start).replace(/\D/g, ""));
   }
 
@@ -88,7 +90,7 @@
 
   // магазин открыт кнопкой под полем ввода после попытки оформить заказ — сразу ведём к подтверждению
   function resumePendingCheckout() {
-    if (!inTelegram || tg.initDataUnsafe.query_id) return;
+    if (!inTelegram || initUnsafe.query_id) return;
     const go = () => {
       if (!cartCount()) return;
       save(PENDING_KEY, false);
@@ -468,7 +470,7 @@
   // ---------- оформление ----------
   function openCheckout() {
     const saved = load(FORM_KEY, {});
-    const user = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
+    const user = initUnsafe.user || {};
     const methods = S.shop.delivery;
     const st = { method: saved.method && methods.some((m) => m.code === saved.method) ? saved.method : methods[0].code };
     const el = push(screen("Оформление", `
@@ -543,12 +545,13 @@
 
   function sendOrder(payload) {
     const data = JSON.stringify(payload);
-    const canSend = inTelegram && !tg.initDataUnsafe.query_id;
+    const canSend = inTelegram && !initUnsafe.query_id;
     if (canSend) {
       if (data.length > 4000) { toast("Слишком большой заказ — разделите его на два"); return; }
       haptic("success");
       S.cart = {}; save(CART_KEY, S.cart); save(PENDING_KEY, false);
-      tg.sendData(data); // Telegram закроет приложение, бот пришлёт подтверждение в чат
+      showDone();
+      setTimeout(() => tg.sendData(data), 900); // Telegram закроет приложение и передаст заказ боту
       return;
     }
     if (inTelegram) {
@@ -562,11 +565,15 @@
       }, (id) => { if (id === "go") tg.close(); else save(PENDING_KEY, false); });
       return;
     }
-    // обычный браузер: показываем, что ушло бы боту
+    // обычный браузер (проверка вне Telegram): заказ никуда не отправляется
     console.log("order payload", payload);
     S.cart = {}; save(CART_KEY, S.cart); updateCartUI();
+    showDone();
+  }
+
+  function showDone() {
     const el = push(screen("", `<div class="done"><img src="assets/emblem.png" alt=""><h2>Заказ оформлен</h2>
-      <p>Это демо в браузере. В Telegram заказ уйдёт боту, и менеджер свяжется с вами.</p></div>`,
+      <p>Менеджер свяжется с вами для уточнения деталей.</p></div>`,
       `<button class="btn-gold">Вернуться в каталог</button>`));
     $(".bar .btn-gold", el).addEventListener("click", popAll);
   }
