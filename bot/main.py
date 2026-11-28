@@ -1,12 +1,17 @@
 """Бот «Ароматно и точка»: открывает мини-приложение и принимает из него заказы.
 
+Работает без базы данных: заказ со статусом хранится в сообщении, которое приходит администратору,
+поэтому бота можно запускать где угодно, в том числе в GitHub Actions.
+
 Запуск: python main.py (из папки bot)
 """
 import asyncio
 import json
 import logging
 import re
+import secrets
 import sys
+from datetime import datetime, timedelta, timezone
 from html import escape
 from pathlib import Path
 
@@ -19,12 +24,19 @@ from aiogram.types import (BotCommand, CallbackQuery, FSInputFile, InlineKeyboar
 
 import catalog
 import config
-import store
 
 log = logging.getLogger("aromatbot")
 router = Router()
 LOGO = Path(__file__).resolve().parent.parent / "webapp" / "assets" / "logo.jpg"
-BTN_SHOP, BTN_ORDERS, BTN_HELP = "🛍 Открыть магазин", "📦 Мои заказы", "💬 Помощь"
+MSK = timezone(timedelta(hours=3))
+BTN_SHOP, BTN_HELP = "🛍 Открыть магазин", "💬 Доставка и оплата"
+STATUSES = {
+    "new": "🆕 Новый",
+    "accepted": "✅ Принят",
+    "shipped": "🚚 Отправлен",
+    "done": "🎉 Доставлен",
+    "cancelled": "✖️ Отменён",
+}
 
 
 def money(n: int) -> str:
@@ -32,10 +44,10 @@ def money(n: int) -> str:
 
 
 def menu() -> ReplyKeyboardMarkup:
-    # Важно: заказ из мини-приложения можно отправить только если оно открыто кнопкой клавиатуры
+    # Заказ из мини-приложения Telegram передаёт боту, только если оно открыто кнопкой клавиатуры
     return ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True, keyboard=[
         [KeyboardButton(text=BTN_SHOP, web_app=WebAppInfo(url=config.WEBAPP_URL))],
-        [KeyboardButton(text=BTN_ORDERS), KeyboardButton(text=BTN_HELP)],
+        [KeyboardButton(text=BTN_HELP)],
     ])
 
 
@@ -44,7 +56,6 @@ def menu() -> ReplyKeyboardMarkup:
 @router.message(CommandStart())
 async def start(message: Message):
     u = message.from_user
-    store.touch_user(u.id, u.username, u.first_name)
     shop = await catalog.shop()
     text = (f"Здравствуйте{', ' + escape(u.first_name) if u.first_name else ''}!\n\n"
             f"<b>{escape(shop['name'])}</b> — оригинальная парфюмерия: от пробника 2 мл до полного флакона.\n\n"
@@ -67,17 +78,6 @@ async def help_(message: Message):
         f"Вопросы: {escape(shop.get('manager', ''))}", reply_markup=menu())
 
 
-@router.message(F.text == BTN_ORDERS)
-async def my_orders(message: Message):
-    orders = store.user_orders(message.from_user.id)
-    if not orders:
-        await message.answer("Заказов пока нет. Загляните в магазин 🛍", reply_markup=menu())
-        return
-    lines = ["<b>Ваши заказы</b>\n"]
-    lines += [f"№{o['id']} от {o['created_at'][:10]} — {money(o['total'])} · {store.STATUSES.get(o['status'])}" for o in orders]
-    await message.answer("\n".join(lines), reply_markup=menu())
-
-
 async def build_order(payload: dict, user) -> tuple[dict, list[str]]:
     """Проверяет заказ из приложения и пересчитывает суммы по актуальному каталогу."""
     shop, items = await catalog.shop(), await catalog.items()
@@ -90,7 +90,7 @@ async def build_order(payload: dict, user) -> tuple[dict, list[str]]:
             notes.append("Часть товаров больше не продаётся — мы убрали их из заказа.")
             continue
         title, price = variants[vi][0], variants[vi][1]
-        lines.append({"id": pid, "product": f"{item['brand']} {item['name']}", "variant": title, "price": price, "qty": qty})
+        lines.append({"product": f"{item['brand']} {item['name']}", "variant": title, "price": price, "qty": qty})
     if not lines:
         raise ValueError("empty")
     method = next((d for d in shop["delivery"] if d["code"] == payload.get("d")), shop["delivery"][0])
@@ -100,16 +100,23 @@ async def build_order(payload: dict, user) -> tuple[dict, list[str]]:
     total = items_total + dcost
     if payload.get("s") and int(payload["s"]) != total:
         notes.append(f"Цены обновились — итоговая сумма {money(total)}.")
-    phone = re.sub(r"[^\d+]", "", str(payload.get("p", "")))[:16]
-    address = str(payload.get("a", ""))[:400] if method.get("address") else f"Самовывоз: {shop.get('pickup_address', '')}"
-    order = {"user_id": user.id, "username": user.username, "name": str(payload.get("n", ""))[:80], "phone": phone,
-             "delivery": method["title"], "address": address, "comment": str(payload.get("c", ""))[:500],
-             "items_total": items_total, "delivery_cost": dcost, "total": total, "items": lines}
+    now = datetime.now(MSK)
+    order = {
+        "no": f"{now:%d%m}-{secrets.randbelow(9000) + 1000}",
+        "date": f"{now:%d.%m.%Y %H:%M}",
+        "user_id": user.id, "username": user.username,
+        "name": str(payload.get("n", ""))[:80],
+        "phone": re.sub(r"[^\d+]", "", str(payload.get("p", "")))[:16],
+        "delivery": method["title"],
+        "address": str(payload.get("a", ""))[:400] if method.get("address") else f"Самовывоз: {shop.get('pickup_address', '')}",
+        "comment": str(payload.get("c", ""))[:500],
+        "items": lines, "items_total": items_total, "delivery_cost": dcost, "total": total,
+    }
     return order, list(dict.fromkeys(notes))
 
 
-def order_text(o: dict, admin: bool = False) -> str:
-    rows = [f"<b>Заказ №{o['id']}</b> · {store.STATUSES.get(o['status'], o['status'])}\n"]
+def order_text(o: dict, status: str = "new", admin: bool = False) -> str:
+    rows = [f"<b>Заказ №{o['no']}</b> от {o['date']}", f"Статус: {STATUSES[status]}", ""]
     rows += [f"• {escape(i['product'])}\n   {escape(i['variant'])} — {money(i['price'])} × {i['qty']}" for i in o["items"]]
     rows += ["", f"Товары: {money(o['items_total'])}",
              f"Доставка: {money(o['delivery_cost']) if o['delivery_cost'] else 'бесплатно'}",
@@ -120,14 +127,13 @@ def order_text(o: dict, admin: bool = False) -> str:
     if o.get("comment"):
         rows.append(f"💬 {escape(o['comment'])}")
     if admin:
-        who = f"@{o['username']}" if o.get("username") else "профиль"
-        rows.append(f"\nПокупатель: <a href=\"tg://user?id={o['user_id']}\">{escape(who)}</a> · id {o['user_id']}")
+        who = f"@{o['username']}" if o.get("username") else "написать покупателю"
+        rows.append(f"\n<a href=\"tg://user?id={o['user_id']}\">{escape(who)}</a> · id {o['user_id']}")
     return "\n".join(rows)
 
 
-def admin_kb(oid: int) -> InlineKeyboardMarkup:
-    s = store.STATUSES
-    b = lambda k: InlineKeyboardButton(text=s[k], callback_data=f"os:{oid}:{k}")  # noqa: E731
+def admin_kb(user_id: int, no: str) -> InlineKeyboardMarkup:
+    b = lambda k: InlineKeyboardButton(text=STATUSES[k], callback_data=f"os:{user_id}:{no}:{k}")  # noqa: E731
     return InlineKeyboardMarkup(inline_keyboard=[[b("accepted"), b("shipped")], [b("done"), b("cancelled")]])
 
 
@@ -135,7 +141,8 @@ def admin_kb(oid: int) -> InlineKeyboardMarkup:
 async def web_app_order(message: Message, bot: Bot):
     try:
         payload = json.loads(message.web_app_data.data)
-        assert payload.get("t") == "order"
+        if payload.get("t") != "order":
+            raise ValueError("not an order")
         order, notes = await build_order(payload, message.from_user)
     except ValueError:
         await message.answer("Корзина пуста или товары закончились. Откройте магазин и соберите заказ заново.", reply_markup=menu())
@@ -144,76 +151,49 @@ async def web_app_order(message: Message, bot: Bot):
         log.exception("bad order payload")
         await message.answer("Не получилось принять заказ. Попробуйте ещё раз или напишите менеджеру.", reply_markup=menu())
         return
-    oid = store.create_order(order)
-    saved = store.order(oid)
     extra = ("\n\n" + "\n".join(notes)) if notes else ""
-    await message.answer(f"🎉 Спасибо! Заказ принят.\n\n{order_text(saved)}{extra}\n\n"
-                         "Менеджер свяжется с вами для подтверждения и оплаты.", reply_markup=menu())
-    for chat_id in ([config.ORDERS_CHAT_ID] if config.ORDERS_CHAT_ID else config.ADMIN_IDS):
+    await message.answer(f"🎉 Спасибо! Заказ принят.\n\n{order_text(order)}{extra}\n\n"
+                         "Менеджер свяжется с вами для подтверждения и оплаты. "
+                         "Об изменении статуса заказа бот сообщит здесь.", reply_markup=menu())
+    targets = [config.ORDERS_CHAT_ID] if config.ORDERS_CHAT_ID else config.ADMIN_IDS
+    if not targets:
+        log.error("Заказ %s некому отправить: задайте ADMIN_IDS", order["no"])
+    for chat_id in targets:
         try:
-            await bot.send_message(chat_id, "🔔 <b>Новый заказ</b>\n\n" + order_text(saved, admin=True), reply_markup=admin_kb(oid))
+            await bot.send_message(chat_id, "🔔 <b>Новый заказ</b>\n\n" + order_text(order, admin=True),
+                                   reply_markup=admin_kb(order["user_id"], order["no"]))
         except Exception as e:
-            log.error("не отправил заказ %s в %s: %s", oid, chat_id, e)
+            log.error("не отправил заказ %s в %s: %s", order["no"], chat_id, e)
 
 
 # ---------- администратор ----------
 
-def is_admin(uid: int) -> bool:
-    return uid in config.ADMIN_IDS
-
-
 @router.message(Command("myid"))
 async def myid(message: Message):
-    await message.answer(f"Ваш ID: <code>{message.from_user.id}</code>\nID чата: <code>{message.chat.id}</code>")
-
-
-@router.message(Command("stats"))
-async def stats(message: Message):
-    if is_admin(message.from_user.id):
-        s = store.stats()
-        await message.answer(f"Покупателей: {s['users']}\nЗаказов: {s['orders']} (сегодня {s['today']})\n"
-                             f"Сумма без отменённых: {money(s['revenue'])}")
-
-
-@router.message(Command("orders"))
-async def orders(message: Message):
-    if not is_admin(message.from_user.id):
-        return
-    rows = store.recent()
-    await message.answer("\n".join(f"/order_{o['id']} · {o['created_at'][5:16]} · {money(o['total'])} · "
-                                   f"{store.STATUSES.get(o['status'])}" for o in rows) or "Заказов пока нет.")
-
-
-@router.message(F.text.regexp(r"^/order_(\d+)$"))
-async def order_detail(message: Message):
-    if not is_admin(message.from_user.id):
-        return
-    o = store.order(int(message.text.split("_")[1]))
-    if o:
-        await message.answer(order_text(o, admin=True), reply_markup=admin_kb(o["id"]))
-    else:
-        await message.answer("Заказ не найден.")
+    await message.answer(f"Ваш ID: <code>{message.from_user.id}</code>\nID этого чата: <code>{message.chat.id}</code>")
 
 
 @router.callback_query(F.data.startswith("os:"))
 async def set_status(cb: CallbackQuery, bot: Bot):
-    if not is_admin(cb.from_user.id):
+    if cb.from_user.id not in config.ADMIN_IDS:
         await cb.answer("Только для администраторов", show_alert=True)
         return
-    _, oid, status = cb.data.split(":")
-    o = store.order(int(oid))
-    if not o or status not in store.STATUSES or o["status"] == status:
+    _, user_id, no, status = cb.data.split(":")
+    if status not in STATUSES:
         await cb.answer()
         return
-    store.set_status(o["id"], status)
-    o = store.order(o["id"])
-    await cb.answer(store.STATUSES[status])
+    text = cb.message.html_text
+    if f"Статус: {STATUSES[status]}" in text:
+        await cb.answer("Статус уже такой")
+        return
+    text = re.sub(r"Статус: [^\n]+", f"Статус: {STATUSES[status]}", text, count=1)
+    await cb.answer(STATUSES[status])
     try:
-        await cb.message.edit_text("🔔 <b>Заказ</b>\n\n" + order_text(o, admin=True), reply_markup=admin_kb(o["id"]))
-    except Exception:
-        pass
+        await cb.message.edit_text(text, reply_markup=cb.message.reply_markup, disable_web_page_preview=True)
+    except Exception as e:
+        log.warning("не обновил сообщение: %s", e)
     try:
-        await bot.send_message(o["user_id"], f"Заказ №{o['id']}: {store.STATUSES[status]}")
+        await bot.send_message(int(user_id), f"Заказ №{no}: {STATUSES[status]}")
     except Exception as e:
         log.warning("не уведомил покупателя: %s", e)
 
@@ -226,7 +206,8 @@ async def fallback(message: Message):
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if not config.BOT_TOKEN:
-        sys.exit("Укажите BOT_TOKEN в bot/.env")
+        sys.exit("Не задан BOT_TOKEN. Локально — впишите его в bot/.env, "
+                 "в GitHub — добавьте секрет BOT_TOKEN в Settings → Secrets and variables → Actions.")
     if not config.ADMIN_IDS:
         log.warning("ADMIN_IDS не задан — заказы некому отправлять. Напишите боту /myid")
     bot = Bot(config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
@@ -234,8 +215,10 @@ async def main():
     dp.include_router(router)
     await bot.set_my_commands([BotCommand(command="start", description="Открыть магазин"),
                                BotCommand(command="help", description="Доставка и оплата")])
-    await bot.delete_webhook(drop_pending_updates=True)
-    log.info("Мини-приложение: %s", config.WEBAPP_URL)
+    # не сбрасываем накопившиеся сообщения: заказы, отправленные во время перезапуска, не потеряются
+    await bot.delete_webhook(drop_pending_updates=False)
+    me = await bot.get_me()
+    log.info("Бот @%s запущен. Мини-приложение: %s", me.username, config.WEBAPP_URL)
     await dp.start_polling(bot)
 
 

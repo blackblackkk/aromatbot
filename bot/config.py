@@ -17,4 +17,4 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 WEBAPP_URL = os.getenv("WEBAPP_URL", "https://blackblackkk.github.io/aromatbot/").rstrip("/") + "/"
 ADMIN_IDS = [int(x) for x in os.getenv("ADMIN_IDS", "").replace(" ", "").split(",") if x]
 ORDERS_CHAT_ID = int(os.getenv("ORDERS_CHAT_ID") or 0) or None
-DB_PATH = BASE / os.getenv("DB_PATH", "orders.db")
+
