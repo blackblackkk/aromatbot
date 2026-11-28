@@ -1,0 +1,129 @@
+"""Собирает данные мини-приложения из XLSX-каталога.
+
+    python tools/build_catalog.py catalog/aroma-butik_catalog_full.xlsx
+
+Без аргумента берёт самый большой .xlsx из папки catalog/.
+Результат: webapp/data/catalog.json (список для сетки и поиска),
+webapp/data/p/N.json (объёмы, фото, описания) и webapp/data/shop.json (настройки магазина).
+Наценка и округление цен берутся из shop.json, поэтому приложение и бот видят одни и те же цены.
+"""
+import json
+import math
+import re
+import shutil
+import sys
+import zlib
+from collections import defaultdict
+from pathlib import Path
+
+from openpyxl import load_workbook
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "webapp" / "data"
+CHUNK = 250
+IMG_PREFIX = "https://cdn.aroma-butik.ru/images/categories/goods_new/"
+CHAR_COLUMNS = {"Тип": "type", "Назначение": "for", "Год создания": "year", "Производство": "country",
+                "Семейства": "family", "Ноты аромата": "notes", "Парфюмер": "perfumer"}
+LINE_RE = re.compile(r"^(?P<title>.+?)\s+—\s+(?P<price>[\d\s]+)\s*₽(?:\s*\(было\s+(?P<old>[\d\s]+)\s*₽\))?")
+
+
+def to_int(value):
+    digits = re.sub(r"\D", "", str(value or ""))
+    return int(digits) if digits else None
+
+
+def rows(ws):
+    it = ws.iter_rows(values_only=True)
+    header = [str(h).strip() if h is not None else "" for h in next(it)]
+    for row in it:
+        if row and any(v not in (None, "") for v in row):
+            yield {header[i]: row[i] for i in range(min(len(header), len(row)))}
+
+
+def main(path: Path) -> None:
+    shop = json.loads((ROOT / "shop.json").read_text(encoding="utf-8"))
+    markup, step = shop.get("price_markup_percent", 0), max(int(shop.get("price_round", 1)), 1)
+
+    def price(p):
+        return int(math.ceil(p * (1 + markup / 100) / step) * step) if p else None
+
+    wb = load_workbook(path, read_only=True, data_only=True)
+    catalog_ws = wb["Каталог"] if "Каталог" in wb.sheetnames else wb.worksheets[0]
+    variants = defaultdict(list)
+    if "Цены по объёмам" in wb.sheetnames:
+        for r in rows(wb["Цены по объёмам"]):
+            if r.get("Ссылка") and r.get("Вариант") and to_int(r.get("Цена, ₽")):
+                variants[r["Ссылка"]].append((str(r["Вариант"]).strip(), to_int(r["Цена, ₽"]), to_int(r.get("Старая цена, ₽"))))
+
+    brands, brand_idx, items, details, used_ids, seen = [], {}, [], defaultdict(dict), set(), set()
+    for r in rows(catalog_ws):
+        url = str(r.get("Ссылка") or "").strip()
+        name = str(r.get("Название") or "").strip()
+        if not url or not name or url in seen:
+            continue
+        seen.add(url)
+        vs = variants.get(url)
+        if not vs:  # запасной вариант: разбираем ячейку «Объёмы и цены»
+            vs = [(m["title"].strip(), to_int(m["price"]), to_int(m["old"]))
+                  for m in (LINE_RE.match(x.strip()) for x in str(r.get("Объёмы и цены") or "").splitlines()) if m]
+        vs = sorted({(t, p, o) for t, p, o in vs if p}, key=lambda v: v[1])
+        if not vs:
+            continue
+
+        brand = str(r.get("Бренд") or "Без бренда").strip()
+        if brand not in brand_idx:
+            brand_idx[brand] = len(brands)
+            brands.append(brand)
+        short = name[len(brand):].strip() if name.lower().startswith(brand.lower() + " ") else name
+
+        pid = zlib.crc32(url.encode()) % 10_000_000  # стабильный ID: корзины переживают обновление каталога
+        while pid in used_ids:
+            pid = (pid + 1) % 10_000_000
+        used_ids.add(pid)
+
+        photos = []
+        for k in sorted(k for k in r if k.startswith("Фото")):
+            u = str(r[k] or "").strip()
+            if u:
+                photos.append(u[len(IMG_PREFIX):] if u.startswith(IMG_PREFIX) else u)
+        section = 1 if str(r.get("Раздел") or "").strip().lower().startswith("муж") else 0
+        chunk = len(items) // CHUNK
+        min_price = price(vs[0][1])
+        items.append([pid, section, brand_idx[brand], short, min_price, photos[0] if photos else "", chunk])
+
+        info = {"v": [[t, price(p), price(o) if o and o > p else None] for t, p, o in vs], "ph": photos}
+        chars = {key: str(r[col]).strip() for col, key in CHAR_COLUMNS.items() if r.get(col) not in (None, "")}
+        if chars:
+            info["c"] = chars
+        desc = str(r.get("Описание") or "").strip()
+        if desc:
+            info["d"] = desc
+        details[chunk][str(pid)] = info
+
+    if OUT.exists():
+        shutil.rmtree(OUT)
+    (OUT / "p").mkdir(parents=True)
+    dump = dict(ensure_ascii=False, separators=(",", ":"))
+    (OUT / "catalog.json").write_text(json.dumps({"brands": brands, "items": items}, **dump), encoding="utf-8")
+    for chunk, data in details.items():
+        (OUT / "p" / f"{chunk}.json").write_text(json.dumps(data, **dump), encoding="utf-8")
+    public_shop = {k: v for k, v in shop.items() if k not in ("price_markup_percent", "price_round")}
+    (OUT / "shop.json").write_text(json.dumps(public_shop, **dump), encoding="utf-8")
+
+    size = sum(f.stat().st_size for f in OUT.rglob("*.json")) / 1024 / 1024
+    women = sum(1 for i in items if i[1] == 0)
+    print(f"Готово: {len(items)} ароматов (женских {women}, мужских {len(items) - women}), "
+          f"брендов {len(brands)}, файлов {len(details) + 2}, {size:.1f} МБ → {OUT.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        src = Path(sys.argv[1])
+    else:
+        # самый большой файл: полный каталог побеждает пробную выборку
+        files = sorted((ROOT / "catalog").glob("*.xlsx"), key=lambda f: f.stat().st_size)
+        if not files:
+            sys.exit("Положите XLSX-файл каталога в папку catalog/ или передайте путь аргументом")
+        src = files[-1]
+    print(f"Читаю {src.name}…")
+    main(src)

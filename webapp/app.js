@@ -1,0 +1,569 @@
+/* Ароматно и точка — Telegram Mini App */
+(() => {
+  "use strict";
+
+  const tg = window.Telegram && window.Telegram.WebApp;
+  const inTelegram = !!(tg && tg.initData);
+  const IMG_THUMB = "https://cdn.aroma-butik.ru/images/categories/goods_new/";
+  const IMG_FULL = "https://cdn.aroma-butik.ru/images/categories/goods_full/";
+  const PAGE = 24;
+  const CART_KEY = "aromat_cart_v1";
+  const FORM_KEY = "aromat_form_v1";
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const h = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const money = (n) => (n == null ? "—" : Math.round(n).toLocaleString("ru-RU") + " ₽");
+  const plural = (n, a, b, c) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? a : m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? b : c; };
+  const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+  const haptic = (kind = "light") => { try { kind === "success" || kind === "error" ? tg.HapticFeedback.notificationOccurred(kind) : tg.HapticFeedback.impactOccurred(kind); } catch (e) { /* вне Telegram */ } };
+
+  // ---------- поиск: нормализация и транслит, как в боте ----------
+  const TR = { а: "a", б: "b", в: "v", г: "g", д: "d", е: "e", ё: "e", ж: "zh", з: "z", и: "i", й: "i", к: "k", л: "l", м: "m", н: "n", о: "o", п: "p", р: "r", с: "s", т: "t", у: "u", ф: "f", х: "h", ц: "c", ч: "ch", ш: "sh", щ: "sch", ы: "y", э: "e", ю: "yu", я: "ya", ь: "", ъ: "" };
+  const norm = (s) => String(s || "").toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  const translit = (s) => s.replace(/[а-яё]/g, (c) => TR[c] ?? c);
+
+  // ---------- состояние ----------
+  const S = {
+    brands: [], items: [], byId: new Map(), shop: null, chunks: new Map(),
+    section: 0, brand: null, sort: "pop", query: "",
+    list: [], shown: 0,
+    cart: load(CART_KEY, {}),   // "id:vi" -> {id, vi, qty, title, price}
+    stack: [],
+  };
+
+  function load(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch (e) { return fallback; } }
+  function save(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* приватный режим */ }
+    try { if (tg && tg.CloudStorage && tg.isVersionAtLeast("6.9")) tg.CloudStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* старый клиент */ }
+  }
+
+  // ---------- загрузка ----------
+  async function boot() {
+    if (tg) {
+      document.documentElement.classList.toggle("tg", inTelegram);
+      tg.ready();
+      tg.expand();
+      try { tg.setHeaderColor("#000000"); tg.setBackgroundColor("#000000"); } catch (e) { /* старый клиент */ }
+      try { if (tg.isVersionAtLeast("7.7")) tg.disableVerticalSwipes(); } catch (e) { /* старый клиент */ }
+      tg.BackButton.onClick(back);
+      restoreCloudCart();
+    }
+    try {
+      const [cat, shop] = await Promise.all([getJSON("data/catalog.json"), getJSON("data/shop.json")]);
+      S.brands = cat.brands;
+      S.shop = shop;
+      S.items = cat.items.map((r, pos) => {
+        const brand = cat.brands[r[2]];
+        const item = { id: r[0], section: r[1], brand, name: r[3], price: r[4], img: r[5], chunk: r[6], pos };
+        item.search = norm(brand + " " + r[3]);
+        S.byId.set(item.id, item);
+        return item;
+      });
+    } catch (e) {
+      $("#splash").innerHTML = '<p style="color:#8e8476;padding:24px;text-align:center">Каталог не загрузился. Проверьте интернет и откройте магазин ещё раз.</p>';
+      return;
+    }
+    bindHome();
+    applyFilters();
+    updateCartUI();
+    setTimeout(() => $("#splash").classList.add("gone"), 350);
+    const start = new URLSearchParams(location.search).get("p") || (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param);
+    if (start && S.byId.has(+String(start).replace(/\D/g, ""))) openProduct(+String(start).replace(/\D/g, ""));
+  }
+
+  async function getJSON(url) {
+    const r = await fetch(url, { cache: "no-cache" });
+    if (!r.ok) throw new Error(url + " " + r.status);
+    return r.json();
+  }
+
+  async function details(item) {
+    if (!S.chunks.has(item.chunk)) S.chunks.set(item.chunk, getJSON(`data/p/${item.chunk}.json`));
+    const chunk = await S.chunks.get(item.chunk);
+    return chunk[item.id];
+  }
+
+  function restoreCloudCart() {
+    try {
+      if (!tg.isVersionAtLeast("6.9") || Object.keys(S.cart).length) return;
+      tg.CloudStorage.getItem(CART_KEY, (err, value) => {
+        if (!err && value) { try { S.cart = JSON.parse(value) || {}; updateCartUI(); } catch (e) { /* битые данные */ } }
+      });
+    } catch (e) { /* старый клиент */ }
+  }
+
+  // ---------- главная: фильтры, поиск, сетка ----------
+  function bindHome() {
+    const input = $("#search");
+    let timer;
+    input.addEventListener("input", () => {
+      clearTimeout(timer);
+      $("#searchClear").hidden = !input.value;
+      timer = setTimeout(() => { S.query = input.value; applyFilters(); }, 180);
+    });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
+    $("#searchClear").addEventListener("click", () => { input.value = ""; S.query = ""; $("#searchClear").hidden = true; applyFilters(); });
+
+    document.querySelectorAll(".gender-tab").forEach((tab) => tab.addEventListener("click", () => {
+      S.section = +tab.dataset.section;
+      S.brand = null;
+      document.querySelectorAll(".gender-tab").forEach((t) => t.setAttribute("aria-selected", t === tab));
+      haptic("light");
+      applyFilters();
+    }));
+
+    const sorts = [["pop", "По популярности"], ["asc", "Сначала дешевле"], ["desc", "Сначала дороже"]];
+    $("#sortBtn").addEventListener("click", () => {
+      const i = (sorts.findIndex((s) => s[0] === S.sort) + 1) % sorts.length;
+      S.sort = sorts[i][0];
+      $("#sortBtn").textContent = sorts[i][1];
+      haptic("light");
+      applyFilters();
+    });
+    $("#brandsBtn").addEventListener("click", openBrands);
+    $("#brandFilterClear").addEventListener("click", () => { S.brand = null; applyFilters(); });
+    $("#cartBtn").addEventListener("click", openCart);
+    $("#cartPill").addEventListener("click", openCart);
+    $("#grid").addEventListener("click", (e) => {
+      const card = e.target.closest(".card");
+      if (card) openProduct(+card.dataset.id);
+    });
+    new IntersectionObserver((entries) => {
+      if (entries[0].isIntersecting) renderMore();
+    }, { rootMargin: "600px" }).observe($("#sentinel"));
+  }
+
+  function applyFilters() {
+    const q = norm(S.query);
+    let list;
+    if (q) {
+      // поиск идёт по обоим разделам: люди часто ищут конкретный аромат
+      const tokens = q.split(" ").slice(0, 6).map((t) => [t, translit(t)]);
+      list = S.items.filter((it) => tokens.every(([t, l]) => it.search.includes(t) || it.search.includes(l)));
+    } else {
+      list = S.items.filter((it) => it.section === S.section && (S.brand == null || it.brand === S.brand));
+    }
+    if (S.sort === "asc") list = list.slice().sort((a, b) => a.price - b.price);
+    if (S.sort === "desc") list = list.slice().sort((a, b) => b.price - a.price);
+    S.list = list;
+    S.shown = 0;
+    $("#grid").innerHTML = "";
+    $("#empty").hidden = list.length > 0;
+    $("#brandFilter").hidden = !S.brand || !!q;
+    $("#brandFilterName").textContent = S.brand || "";
+    $(".gender").style.opacity = q ? ".35" : "";
+    $("#resultNote").textContent = q
+      ? `Нашлось ${list.length} ${plural(list.length, "аромат", "аромата", "ароматов")}`
+      : `${list.length.toLocaleString("ru-RU")} ${plural(list.length, "аромат", "аромата", "ароматов")}`;
+    renderMore();
+    window.scrollTo({ top: 0 });
+  }
+
+  function renderMore() {
+    if (S.shown >= S.list.length) return;
+    const frag = document.createDocumentFragment();
+    for (const it of S.list.slice(S.shown, S.shown + PAGE)) {
+      const multi = it.price != null;
+      frag.appendChild(h(`
+        <button class="card" data-id="${it.id}">
+          <div class="pedestal">${it.img ? `<img alt="" loading="lazy" src="${thumb(it.img)}">` : ""}</div>
+          <div class="card-brand">${esc(it.brand)}</div>
+          <div class="card-name">${esc(it.name)}</div>
+          <div class="card-price">${multi ? `<small>от</small> ${money(it.price)}` : ""}</div>
+        </button>`));
+    }
+    frag.querySelectorAll("img").forEach(fadeIn);
+    $("#grid").appendChild(frag);
+    S.shown += PAGE;
+  }
+
+  const thumb = (f) => (f.startsWith("http") ? f : IMG_THUMB + f);
+  const full = (f) => (f.startsWith("http") ? f : IMG_FULL + f);
+  function fadeIn(img) {
+    const done = () => img.classList.add("loaded");
+    if (img.complete && img.naturalWidth) done(); else { img.addEventListener("load", done, { once: true }); img.addEventListener("error", () => img.remove(), { once: true }); }
+  }
+
+  // ---------- навигация по экранам ----------
+  function push(el, onClose) {
+    $("#screens").appendChild(el);
+    S.stack.push({ el, onClose });
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("in")));
+    syncBack();
+    el.querySelectorAll(".back").forEach((b) => b.addEventListener("click", back));
+    return el;
+  }
+  function back() {
+    const top = S.stack.pop();
+    if (!top) return;
+    top.el.classList.remove("in");
+    setTimeout(() => top.el.remove(), 330);
+    if (top.onClose) top.onClose();
+    const next = S.stack[S.stack.length - 1];
+    if (next) next.el.dispatchEvent(new Event("screen:show"));
+    syncBack();
+  }
+  function popAll() { while (S.stack.length) back(); }
+  function syncBack() {
+    if (!tg) return;
+    if (S.stack.length) tg.BackButton.show(); else tg.BackButton.hide();
+  }
+  const backBtn = `<button class="icon-btn back" aria-label="Назад"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>`;
+  const screen = (title, body, bar = "") => h(`
+    <section class="screen" role="dialog" aria-label="${esc(title)}">
+      <div class="screen-body">
+        <div class="screen-head">${backBtn}${title ? `<h1 class="screen-title">${esc(title)}</h1>` : ""}</div>
+        ${body}
+      </div>
+      ${bar ? `<div class="bar">${bar}</div>` : ""}
+    </section>`);
+
+  // ---------- бренды ----------
+  function openBrands() {
+    const counts = new Map();
+    for (const it of S.items) if (it.section === S.section) counts.set(it.brand, (counts.get(it.brand) || 0) + 1);
+    const names = [...counts.keys()].sort((a, b) => a.localeCompare(b, "ru", { sensitivity: "base" }));
+    const groups = new Map();
+    for (const n of names) {
+      const ch = n[0].toUpperCase();
+      const key = /\d/.test(ch) ? "0–9" : /\p{L}/u.test(ch) ? ch : "#";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(n);
+    }
+    const body = `
+      <div class="letters">${[...groups.keys()].map((l) => `<button data-jump="${esc(l)}">${esc(l)}</button>`).join("")}</div>
+      ${[...groups.entries()].map(([l, list]) => `
+        <div class="brand-group" id="g-${esc(l)}"><h3>${esc(l)}</h3>
+          ${list.map((n) => `<button class="brand-row" data-brand="${esc(n)}"><span>${esc(n)}</span><span>${counts.get(n)}</span></button>`).join("")}
+        </div>`).join("")}`;
+    const el = push(screen(S.section ? "Бренды для него" : "Бренды для неё", body));
+    el.addEventListener("click", (e) => {
+      const jump = e.target.closest("[data-jump]");
+      if (jump) { el.querySelector(`[id="g-${CSS.escape(jump.dataset.jump)}"]`).scrollIntoView({ behavior: "smooth" }); return; }
+      const row = e.target.closest("[data-brand]");
+      if (row) {
+        S.brand = row.dataset.brand;
+        S.query = ""; $("#search").value = ""; $("#searchClear").hidden = true;
+        haptic("light");
+        applyFilters();
+        back();
+      }
+    });
+  }
+
+  // ---------- карточка товара ----------
+  function mlOf(title) {
+    const m = /(\d+(?:[.,]\d+)?)\s*мл/i.exec(title);
+    return m ? parseFloat(m[1].replace(",", ".")) : null;
+  }
+  function gauge(title) {
+    const ml = mlOf(title);
+    const fill = ml ? Math.max(.12, Math.min(1, Math.sqrt(ml / 100))) : .5;
+    const top = 28 - 18 * fill;
+    return `<svg class="gauge" viewBox="0 0 22 30" aria-hidden="true">
+      <rect class="liquid" x="4" y="${top.toFixed(1)}" width="14" height="${(28 - top).toFixed(1)}" rx="2"/>
+      <path class="glass" d="M8 2h6v4h-6zM5 8.5c0-1.4 1.1-2.5 2.5-2.5h7c1.4 0 2.5 1.1 2.5 2.5V26a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2Z"/>
+    </svg>`;
+  }
+  function splitTitle(title) {
+    // «духи 2 мл пробник» → «Духи 2 мл» + «пробник»
+    const t = cap(title.replace(/,\s*/g, " ").replace(/\s+/g, " ").trim());
+    const m = /^(.*?\d+(?:[.,]\d+)?\s*мл)\s*(.*)$/i.exec(t);
+    return m && m[2] ? [m[1], m[2]] : [t, ""];
+  }
+
+  async function openProduct(id) {
+    const it = S.byId.get(id);
+    if (!it) return;
+    const el = push(screen("", `<div class="gallery"><div class="gallery-item"><img src="${thumb(it.img)}" alt=""></div></div>
+      <div class="dots"></div><p class="p-brand">${esc(it.brand)}</p><h1 class="p-name">${esc(it.name)}</h1><div class="p-more"></div>`,
+      `<button class="btn-gold" disabled>Загружаем…</button>`));
+    let d;
+    try { d = await details(it); } catch (e) { d = null; }
+    if (!d) { $(".btn-gold", el).textContent = "Не удалось загрузить"; return; }
+
+    const photos = d.ph.length ? d.ph : [it.img];
+    const gal = $(".gallery", el);
+    gal.innerHTML = photos.map((f) => `<div class="gallery-item"><img alt="${esc(it.name)}" src="${full(f)}" data-thumb="${thumb(f)}"></div>`).join("");
+    gal.querySelectorAll("img").forEach((img) => img.addEventListener("error", () => { if (img.src !== img.dataset.thumb) img.src = img.dataset.thumb; }, { once: true }));
+    const dots = $(".dots", el);
+    dots.innerHTML = photos.length > 1 ? photos.map((_, i) => `<i class="${i ? "" : "on"}"></i>`).join("") : "";
+    gal.addEventListener("scroll", () => {
+      const i = Math.round(gal.scrollLeft / gal.clientWidth);
+      dots.querySelectorAll("i").forEach((dot, k) => dot.classList.toggle("on", k === i));
+    }, { passive: true });
+
+    const c = d.c || {};
+    const facts = [c.type, c.for, c.year, c.country].filter(Boolean);
+    let chosen = 0;
+    let qty = 1;
+    const more = $(".p-more", el);
+    more.innerHTML = `
+      ${facts.length ? `<div class="facts">${facts.map((f) => `<span class="fact">${esc(cap(f))}</span>`).join("")}</div>` : ""}
+      <h2 class="h2">Объём</h2>
+      <div class="volumes" role="radiogroup" aria-label="Объём">
+        ${d.v.map(([title, price, old], i) => {
+          const [main, sub] = splitTitle(title);
+          return `<button class="vol" role="radio" aria-checked="${i === 0}" data-vi="${i}">
+            ${gauge(title)}
+            <span class="vol-title">${esc(main)}${sub ? `<small>${esc(sub)}</small>` : ""}</span>
+            <span class="vol-price">${old ? `<s>${money(old)}</s>` : ""}${money(price)}</span>
+          </button>`;
+        }).join("")}
+      </div>
+      <div class="qty-row"><span>Количество</span>
+        <div class="stepper"><button data-q="-1" aria-label="Меньше">−</button><span class="q">1</span><button data-q="1" aria-label="Больше">+</button></div>
+      </div>
+      ${c.family || c.notes || c.perfumer ? `<h2 class="h2">Аромат</h2><dl class="dl">
+        ${c.family ? `<dt>Семейство</dt><dd>${esc(cap(c.family))}</dd>` : ""}
+        ${c.notes ? `<dt>Ноты</dt><dd>${esc(cap(c.notes))}</dd>` : ""}
+        ${c.perfumer ? `<dt>Парфюмер</dt><dd>${esc(c.perfumer)}</dd>` : ""}</dl>` : ""}
+      ${d.d ? `<h2 class="h2">Описание</h2><p class="desc clamped">${esc(d.d)}</p><button class="link-btn">Читать полностью</button>` : ""}`;
+
+    const btn = $(".btn-gold", el);
+    const refresh = () => {
+      const [title, price] = d.v[chosen];
+      const inCart = (S.cart[`${id}:${chosen}`] || {}).qty || 0;
+      btn.disabled = false;
+      btn.innerHTML = `<span>${inCart ? "Добавить ещё" : "В корзину"}</span><span>·</span><span>${money(price * qty)}</span>`;
+      $(".q", el).textContent = qty;
+      el.querySelectorAll(".vol").forEach((v) => v.setAttribute("aria-checked", +v.dataset.vi === chosen));
+      btn.dataset.title = title;
+    };
+    more.addEventListener("click", (e) => {
+      const vol = e.target.closest(".vol");
+      if (vol) { chosen = +vol.dataset.vi; haptic("light"); refresh(); return; }
+      const q = e.target.closest("[data-q]");
+      if (q) { qty = Math.max(1, Math.min(20, qty + +q.dataset.q)); haptic("light"); refresh(); return; }
+      if (e.target.closest(".link-btn")) { $(".desc", el).classList.remove("clamped"); e.target.remove(); }
+    });
+    btn.addEventListener("click", () => {
+      const [title, price] = d.v[chosen];
+      addToCart(it, chosen, title, price, qty);
+      haptic("success");
+      toast(`Добавлено: ${splitTitle(title)[0]}${qty > 1 ? " × " + qty : ""}`);
+      qty = 1;
+      refresh();
+    });
+    refresh();
+  }
+
+  // ---------- корзина ----------
+  function addToCart(it, vi, title, price, qty) {
+    const key = `${it.id}:${vi}`;
+    const line = S.cart[key] || { id: it.id, vi, qty: 0, title, price };
+    line.qty = Math.min(50, line.qty + qty);
+    line.title = title; line.price = price;
+    S.cart[key] = line;
+    save(CART_KEY, S.cart);
+    updateCartUI();
+  }
+  function cartLines() {
+    return Object.entries(S.cart).map(([key, l]) => ({ key, ...l, item: S.byId.get(l.id) })).filter((l) => l.item && l.qty > 0);
+  }
+  function cartTotal() { return cartLines().reduce((s, l) => s + l.price * l.qty, 0); }
+  function cartCount() { return cartLines().reduce((s, l) => s + l.qty, 0); }
+
+  function updateCartUI() {
+    const n = cartCount();
+    $("#cartBadge").hidden = !n;
+    $("#cartBadge").textContent = n;
+    $("#cartPill").hidden = !n || S.stack.length > 0;
+    $("#cartPillCount").textContent = n;
+    $("#cartPillSum").textContent = money(cartTotal());
+  }
+
+  // актуализируем цены корзины по свежему каталогу
+  async function refreshCartPrices() {
+    let changed = false;
+    for (const l of cartLines()) {
+      try {
+        const d = await details(l.item);
+        const v = d && d.v[l.vi];
+        if (!v || v[0] !== l.title) { delete S.cart[l.key]; changed = true; } else if (v[1] !== l.price) { S.cart[l.key].price = v[1]; changed = true; }
+      } catch (e) { /* оставим как есть */ }
+    }
+    if (changed) { save(CART_KEY, S.cart); updateCartUI(); }
+    return changed;
+  }
+
+  function deliveryCost(method, total) {
+    const free = S.shop.free_delivery_from;
+    return free && total >= free ? 0 : method.cost;
+  }
+
+  function openCart() {
+    const el = push(screen("Корзина", `<div class="cart-body"></div>`, `<button class="btn-gold">Оформить заказ</button>`), updateCartUI);
+    updateCartUI();
+    const render = () => {
+      const lines = cartLines();
+      const body = $(".cart-body", el);
+      const bar = $(".bar", el);
+      if (!lines.length) {
+        body.innerHTML = `<div class="empty-cart"><img src="assets/emblem.png" alt="">
+          <h2 class="screen-title">Пока пусто</h2><p>Выберите аромат и объём — он появится здесь.</p></div>`;
+        bar.innerHTML = `<button class="btn-gold go-catalog">Перейти в каталог</button>`;
+        return;
+      }
+      const total = cartTotal();
+      const free = S.shop.free_delivery_from;
+      body.innerHTML = lines.map((l) => `
+        <div class="line" data-key="${l.key}">
+          <button class="pedestal" data-open="${l.id}" aria-label="${esc(l.item.name)}">${l.item.img ? `<img class="loaded" src="${thumb(l.item.img)}" alt="">` : ""}</button>
+          <div>
+            <div class="card-brand" style="margin:0">${esc(l.item.brand)}</div>
+            <div class="line-name">${esc(l.item.name)}</div>
+            <div class="line-vol">${esc(splitTitle(l.title).join(" "))} · ${money(l.price)}</div>
+            <div class="line-foot">
+              <div class="stepper small"><button data-d="-1" aria-label="Меньше">−</button><span>${l.qty}</span><button data-d="1" aria-label="Больше">+</button></div>
+              <span class="line-sum">${money(l.price * l.qty)}</span>
+            </div>
+          </div>
+        </div>`).join("") + (free ? `
+        <div class="free">${total >= free ? "Доставка будет бесплатной" : `До бесплатной доставки ${money(free - total)}`}
+          <div class="free-track"><div class="free-fill" style="width:${Math.min(100, total / free * 100)}%"></div></div></div>` : "") + `
+        <div class="totals"><div class="grand"><span>Товары</span><span>${money(total)}</span></div></div>`;
+      const min = S.shop.min_order || 0;
+      bar.innerHTML = `<button class="btn-gold checkout" ${total < min ? "disabled" : ""}>${total < min ? `Минимальный заказ ${money(min)}` : `Оформить заказ · ${money(total)}`}</button>`;
+    };
+    el.addEventListener("click", (e) => {
+      if (e.target.closest(".go-catalog")) { popAll(); return; }
+      if (e.target.closest(".checkout")) { openCheckout(); return; }
+      const open = e.target.closest("[data-open]");
+      if (open) { openProduct(+open.dataset.open); return; }
+      const d = e.target.closest("[data-d]");
+      if (d) {
+        const key = d.closest(".line").dataset.key;
+        S.cart[key].qty += +d.dataset.d;
+        if (S.cart[key].qty <= 0) delete S.cart[key];
+        save(CART_KEY, S.cart);
+        haptic("light");
+        updateCartUI();
+        render();
+      }
+    });
+    render();
+    refreshCartPrices().then((changed) => { if (changed) { render(); toast("Цены в корзине обновлены"); } });
+    el.addEventListener("screen:show", render);
+  }
+
+  // ---------- оформление ----------
+  function openCheckout() {
+    const saved = load(FORM_KEY, {});
+    const user = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) || {};
+    const methods = S.shop.delivery;
+    const st = { method: saved.method && methods.some((m) => m.code === saved.method) ? saved.method : methods[0].code };
+    const el = push(screen("Оформление", `
+      <label class="field" data-f="name"><span>Имя</span><input name="name" autocomplete="name" value="${esc(saved.name || user.first_name || "")}" maxlength="80"></label>
+      <label class="field" data-f="phone"><span>Телефон</span><input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+7 900 000-00-00" value="${esc(saved.phone || "")}" maxlength="24"></label>
+      <h2 class="h2">Доставка</h2>
+      <div class="options" role="radiogroup" aria-label="Способ доставки"></div>
+      <label class="field" data-f="address"><span class="addr-label">Адрес</span><textarea name="address" rows="2" maxlength="400">${esc(saved.address || "")}</textarea></label>
+      <label class="field"><span>Комментарий</span><textarea name="comment" rows="2" maxlength="500" placeholder="Удобное время, пожелания"></textarea></label>
+      <div class="totals"></div>`, `<button class="btn-gold submit"></button>`));
+
+    const render = () => {
+      const total = cartTotal();
+      const m = methods.find((x) => x.code === st.method);
+      const dc = deliveryCost(m, total);
+      $(".options", el).innerHTML = methods.map((x) => {
+        const c = deliveryCost(x, total);
+        return `<button class="option" role="radio" aria-checked="${x.code === st.method}" data-m="${x.code}">
+          <span>${esc(x.title)}</span><small>${esc(x.note || "")}</small><b>${c ? money(c) : "Бесплатно"}</b></button>`;
+      }).join("");
+      const addr = $('[data-f="address"]', el);
+      addr.hidden = !m.address;
+      $(".addr-label", el).textContent = m.address ? m.hint || "Адрес" : "";
+      $("textarea[name=address]", el).placeholder = m.hint || "";
+      $(".totals", el).innerHTML = `
+        <div><span>Товары</span><span>${money(total)}</span></div>
+        <div><span>Доставка</span><span>${dc ? money(dc) : "Бесплатно"}</span></div>
+        <div class="grand"><span>Итого</span><span>${money(total + dc)}</span></div>
+        ${!m.address && S.shop.pickup_address ? `<p style="color:var(--muted);font-size:13px;margin:4px 0 0">Самовывоз: ${esc(S.shop.pickup_address)}</p>` : ""}`;
+      $(".submit", el).textContent = `Подтвердить заказ · ${money(total + dc)}`;
+    };
+    el.addEventListener("click", (e) => {
+      const o = e.target.closest("[data-m]");
+      if (o) { st.method = o.dataset.m; haptic("light"); render(); }
+      if (e.target.closest(".submit")) submit();
+    });
+    el.addEventListener("input", (e) => { const f = e.target.closest(".field"); if (f) { f.classList.remove("error"); const er = $(".err", f); if (er) er.remove(); } });
+    render();
+
+    function fail(name, text) {
+      const f = $(`[data-f="${name}"]`, el);
+      f.classList.add("error");
+      if (!$(".err", f)) f.appendChild(h(`<p class="err">${esc(text)}</p>`));
+      return false;
+    }
+
+    function submit() {
+      const val = (n) => $(`[name="${n}"]`, el).value.trim();
+      const m = methods.find((x) => x.code === st.method);
+      let ok = true;
+      const name = val("name");
+      let digits = val("phone").replace(/\D/g, "");
+      if (digits.length === 11 && digits[0] === "8") digits = "7" + digits.slice(1);
+      if (digits.length === 10) digits = "7" + digits;
+      if (name.length < 2) ok = fail("name", "Напишите имя, чтобы менеджер знал, как к вам обращаться");
+      if (digits.length < 11 || digits.length > 15) ok = fail("phone", "Нужен номер полностью, например +7 900 123-45-67");
+      if (m.address && val("address").length < 8) ok = fail("address", "Укажите адрес подробнее");
+      if (!ok) { haptic("error"); el.querySelector(".error").scrollIntoView({ behavior: "smooth", block: "center" }); return; }
+
+      save(FORM_KEY, { name, phone: "+" + digits, address: val("address"), method: m.code });
+      const total = cartTotal();
+      const payload = {
+        t: "order",
+        i: cartLines().map((l) => [l.id, l.vi, l.qty, l.price]),
+        n: name, p: "+" + digits, d: m.code,
+        a: m.address ? val("address") : "", c: val("comment"),
+        s: total + deliveryCost(m, total),
+      };
+      sendOrder(payload);
+    }
+  }
+
+  function sendOrder(payload) {
+    const data = JSON.stringify(payload);
+    const canSend = inTelegram && !tg.initDataUnsafe.query_id;
+    if (canSend) {
+      if (data.length > 4000) { toast("Слишком большой заказ — разделите его на два"); return; }
+      haptic("success");
+      S.cart = {}; save(CART_KEY, S.cart);
+      tg.sendData(data); // Telegram закроет приложение, бот пришлёт подтверждение в чат
+      return;
+    }
+    if (inTelegram) {
+      // открыто через меню или ссылку: так Telegram не разрешает отправить данные боту
+      tg.showPopup({
+        title: "Откройте магазин из чата",
+        message: "Чтобы отправить заказ, закройте окно и нажмите кнопку «Открыть магазин» под полем ввода в чате с ботом. Корзина сохранится.",
+        buttons: [{ id: "close", type: "default", text: "Закрыть магазин" }, { type: "cancel" }],
+      }, (id) => { if (id === "close") tg.close(); });
+      return;
+    }
+    // обычный браузер: показываем, что ушло бы боту
+    console.log("order payload", payload);
+    S.cart = {}; save(CART_KEY, S.cart); updateCartUI();
+    const el = push(screen("", `<div class="done"><img src="assets/emblem.png" alt=""><h2>Заказ оформлен</h2>
+      <p>Это демо в браузере. В Telegram заказ уйдёт боту, и менеджер свяжется с вами.</p></div>`,
+      `<button class="btn-gold">Вернуться в каталог</button>`));
+    $(".bar .btn-gold", el).addEventListener("click", popAll);
+  }
+
+  let toastTimer;
+  function toast(text) {
+    const t = $("#toast");
+    t.textContent = text;
+    t.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove("show"), 1900);
+  }
+
+  // при закрытии верхнего экрана обновляем плавающую корзину
+  new MutationObserver(updateCartUIDeferred).observe(document.getElementById("screens"), { childList: true });
+  function updateCartUIDeferred() { setTimeout(updateCartUI, 0); }
+
+  boot();
+})();

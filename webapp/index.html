@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>Ароматно и точка</title>
+  <link rel="icon" href="assets/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Jost:wght@300;400;500;600&display=swap&subset=cyrillic" rel="stylesheet">
+  <link rel="preconnect" href="https://cdn.aroma-butik.ru">
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+  <div id="splash" class="splash" aria-hidden="true">
+    <div class="splash-emblem"><img src="assets/emblem.png" alt=""></div>
+    <img class="splash-word" src="assets/wordmark.png" alt="Ароматно и точка">
+  </div>
+
+  <main id="home" class="home" aria-label="Каталог">
+    <header class="top">
+      <img class="top-word" src="assets/wordmark.png" alt="Ароматно и точка">
+      <button class="icon-btn cart-btn" id="cartBtn" aria-label="Корзина">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8h12l-1 12H7L6 8Z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/></svg>
+        <span class="badge" id="cartBadge" hidden>0</span>
+      </button>
+    </header>
+
+    <label class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg>
+      <input id="search" type="search" placeholder="Аромат или бренд" autocomplete="off" enterkeyhint="search">
+      <button class="search-clear" id="searchClear" aria-label="Очистить" hidden>×</button>
+    </label>
+
+    <nav class="gender" role="tablist" aria-label="Раздел">
+      <button role="tab" class="gender-tab" data-section="0" aria-selected="true">Для неё</button>
+      <button role="tab" class="gender-tab" data-section="1" aria-selected="false">Для него</button>
+    </nav>
+
+    <div class="toolbar">
+      <div class="brand-filter" id="brandFilter" hidden>
+        <span id="brandFilterName"></span>
+        <button aria-label="Сбросить бренд" id="brandFilterClear">×</button>
+      </div>
+      <button class="tool" id="brandsBtn">Бренды</button>
+      <button class="tool" id="sortBtn" data-sort="pop">По популярности</button>
+    </div>
+
+    <p class="result-note" id="resultNote"></p>
+    <section class="grid" id="grid" aria-live="polite"></section>
+    <div class="sentinel" id="sentinel"></div>
+    <div class="empty" id="empty" hidden>
+      <p class="empty-title">Ничего не нашлось</p>
+      <p>Попробуйте только бренд или только название — латиницей или по-русски.</p>
+    </div>
+  </main>
+
+  <button class="cart-pill" id="cartPill" hidden>
+    <span class="cart-pill-count" id="cartPillCount"></span>
+    <span>Корзина</span>
+    <span class="cart-pill-sum" id="cartPillSum"></span>
+  </button>
+
+  <div id="screens"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
