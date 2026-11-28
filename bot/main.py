@@ -19,7 +19,7 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandStart
-from aiogram.types import (BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
+from aiogram.types import (BotCommand, CallbackQuery, ChatMemberUpdated, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
                            KeyboardButton, Message, ReplyKeyboardMarkup, WebAppInfo)
 
 import catalog
@@ -179,9 +179,24 @@ async def myid(message: Message):
     await message.answer(f"Ваш ID: <code>{message.from_user.id}</code>\nID этого чата: <code>{message.chat.id}</code>")
 
 
+@router.my_chat_member(F.chat.type.in_({"group", "supergroup"}))
+async def added_to_group(event: ChatMemberUpdated, bot: Bot):
+    if event.new_chat_member.status not in ("member", "administrator"):
+        return
+    if config.ORDERS_CHAT_ID == event.chat.id:
+        await bot.send_message(event.chat.id, "✅ Заявки из магазина приходят в этот чат.")
+        return
+    await bot.send_message(
+        event.chat.id,
+        f"Привет! ID этого чата: <code>{event.chat.id}</code>\n\n"
+        "Чтобы заявки из магазина приходили сюда, укажите его в переменной <b>ORDERS_CHAT_ID</b> "
+        "(GitHub → Settings → Secrets and variables → Actions → Variables) и перезапустите бота.")
+
+
 @router.callback_query(F.data.startswith("os:"))
 async def set_status(cb: CallbackQuery, bot: Bot):
-    if cb.from_user.id not in config.ADMIN_IDS:
+    in_orders_chat = config.ORDERS_CHAT_ID and cb.message.chat.id == config.ORDERS_CHAT_ID
+    if cb.from_user.id not in config.ADMIN_IDS and not in_orders_chat:
         await cb.answer("Только для администраторов", show_alert=True)
         return
     _, user_id, no, status = cb.data.split(":")
@@ -204,7 +219,7 @@ async def set_status(cb: CallbackQuery, bot: Bot):
         log.warning("не уведомил покупателя: %s", e)
 
 
-@router.message()
+@router.message(F.chat.type == "private")
 async def fallback(message: Message):
     await message.answer(f"Каталог, корзина и оформление — в магазине. Нажмите «{BTN_SHOP}» внизу 👇", reply_markup=menu())
 
@@ -214,7 +229,11 @@ async def main():
     if not config.BOT_TOKEN:
         sys.exit("Не задан BOT_TOKEN. Локально — впишите его в bot/.env, "
                  "в GitHub — добавьте секрет BOT_TOKEN в Settings → Secrets and variables → Actions.")
-    if not config.ADMIN_IDS:
+    if config.ORDERS_CHAT_ID:
+        log.info("Заявки отправляются в чат %s", config.ORDERS_CHAT_ID)
+    elif config.ADMIN_IDS:
+        log.info("Заявки отправляются администраторам: %s", config.ADMIN_IDS)
+    else:
         log.warning("ADMIN_IDS не задан — заказы некому отправлять. Напишите боту /myid")
     bot = Bot(config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
@@ -225,7 +244,7 @@ async def main():
     await bot.delete_webhook(drop_pending_updates=False)
     me = await bot.get_me()
     log.info("Бот @%s запущен. Мини-приложение: %s", me.username, config.WEBAPP_URL)
-    await dp.start_polling(bot)
+    await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
 
 if __name__ == "__main__":

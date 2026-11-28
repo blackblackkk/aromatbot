@@ -13,6 +13,7 @@ import re
 import shutil
 import sys
 import zlib
+from fractions import Fraction
 from collections import defaultdict
 from pathlib import Path
 
@@ -45,7 +46,11 @@ def main(path: Path) -> None:
     markup, step = shop.get("price_markup_percent", 0), max(int(shop.get("price_round", 1)), 1)
 
     def price(p):
-        return int(math.ceil(p * (1 + markup / 100) / step) * step) if p else None
+        # считаем в дробях, а не во float: иначе 90 × 1,1 = 99,00000000000001 и округление вверх даёт 100
+        if not p:
+            return None
+        value = Fraction(p) * (100 + Fraction(str(markup))) / 100
+        return int(math.ceil(value / step) * step)
 
     wb = load_workbook(path, read_only=True, data_only=True)
     catalog_ws = wb["Каталог"] if "Каталог" in wb.sheetnames else wb.worksheets[0]
