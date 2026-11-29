@@ -60,7 +60,7 @@
         <div style="padding:16px">
           <button class="btn-gold" id="admProducts" style="margin-bottom:12px">Мои товары</button>
           <button class="btn-gold" id="admAdd" style="margin-bottom:12px">Добавить товар</button>
-          <button class="btn-gold" id="admCatalog" style="margin-bottom:12px">Каталог (существующие)</button>
+          <button class="btn-gold" id="admCatalog" style="margin-bottom:12px">Каталог (база)</button>
           <button class="btn-gold" id="admUsers">Пользователи</button>
           <div id="admContent" style="margin-top:20px"></div>
         </div>
@@ -69,8 +69,10 @@
     el.querySelector(".back").onclick = () => el.remove();
     el.querySelector("#admProducts").onclick = showProducts;
     el.querySelector("#admAdd").onclick = showAdd;
-    el.querySelector("#admCatalog").onclick = showCatalog;
+    el.querySelector("#admCatalog").onclick = () => showCatalog("");
     el.querySelector("#admUsers").onclick = showUsers;
+    // auto-load catalog on open
+    showCatalog("");
   }
 
   async function showProducts() {
@@ -78,7 +80,7 @@
     box.innerHTML = "Загрузка...";
     try {
       const list = await api("/api/admin/products");
-      if (!list.length) { box.innerHTML = "Товаров нет"; return; }
+      if (!list.length) { box.innerHTML = "Товаров нет. Добавьте через «Добавить товар» или смотрите каталог."; return; }
       box.innerHTML = list.map(p => {
         const vars = (p.variants || []).map(v => `${v.ml || v.title || ""} — ${v.price} ₽`).join(", ");
         return `
@@ -140,28 +142,29 @@
     };
   }
 
-  async function showCatalog() {
+  async function showCatalog(initialQuery = "") {
     const box = document.getElementById("admContent");
     box.innerHTML = `
-      <input id="catSearch" placeholder="Поиск по бренду или названию" style="width:100%;margin:6px 0;padding:8px">
-      <div id="catResults"></div>`;
+      <input id="catSearch" placeholder="Поиск по бренду или названию" value="${initialQuery}" style="width:100%;margin:6px 0;padding:8px">
+      <div id="catResults">Загрузка каталога...</div>`;
     const input = document.getElementById("catSearch");
+    const load = async (q) => {
+      const res = document.getElementById("catResults");
+      res.innerHTML = "Загрузка...";
+      try {
+        const list = await api("/api/admin/catalog?q=" + encodeURIComponent(q || ""));
+        res.innerHTML = `<p style="color:#aaa;margin:8px 0">Найдено: ${list.length}</p>` + (list.map(p => `
+          <div style="border-bottom:1px solid #333;padding:8px 0">
+            <b>${p.brand} ${p.name}</b><br>
+            <small>id ${p.id} · от ${p.price || "—"} ₽</small>
+          </div>`).join("") || "Ничего не найдено");
+      } catch (e) { res.innerHTML = "Ошибка: " + e.message; }
+    };
+    await load(initialQuery);
     let timer;
     input.oninput = () => {
       clearTimeout(timer);
-      timer = setTimeout(async () => {
-        const q = input.value.trim();
-        const res = document.getElementById("catResults");
-        res.innerHTML = "Ищу...";
-        try {
-          const list = await api("/api/admin/catalog?q=" + encodeURIComponent(q));
-          res.innerHTML = list.map(p => `
-            <div style="border-bottom:1px solid #333;padding:8px 0">
-              <b>${p.brand} ${p.name}</b><br>
-              <small>id ${p.id} · от ${p.price || "—"} ₽</small>
-            </div>`).join("") || "Ничего не найдено";
-        } catch (e) { res.innerHTML = "Ошибка: " + e.message; }
-      }, 300);
+      timer = setTimeout(() => load(input.value.trim()), 300);
     };
   }
 
