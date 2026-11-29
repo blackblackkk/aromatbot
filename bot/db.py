@@ -1,5 +1,6 @@
 """SQLite storage for admin products and user activity."""
 import aiosqlite
+import json
 from pathlib import Path
 from datetime import datetime
 
@@ -13,11 +14,21 @@ async def init_db():
                 name TEXT NOT NULL,
                 price INTEGER NOT NULL,
                 description TEXT DEFAULT '',
-                photo_file_id TEXT,
+                photo_url TEXT,
+                variants TEXT DEFAULT '[]',
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # migrate old photo_file_id column if exists
+        try:
+            await db.execute("ALTER TABLE products ADD COLUMN photo_url TEXT")
+        except Exception:
+            pass
+        try:
+            await db.execute("ALTER TABLE products ADD COLUMN variants TEXT DEFAULT '[]'")
+        except Exception:
+            pass
         await db.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 user_id INTEGER PRIMARY KEY,
@@ -30,11 +41,12 @@ async def init_db():
         """)
         await db.commit()
 
-async def add_product(name: str, price: int, description: str = "", photo_file_id: str = None) -> int:
+async def add_product(name: str, price: int, description: str = "", photo_url: str = None, variants: list = None) -> int:
+    variants = variants or []
     async with aiosqlite.connect(DB_PATH) as db:
         cur = await db.execute(
-            "INSERT INTO products (name, price, description, photo_file_id) VALUES (?, ?, ?, ?)",
-            (name, price, description, photo_file_id)
+            "INSERT INTO products (name, price, description, photo_url, variants) VALUES (?, ?, ?, ?, ?)",
+            (name, price, description, photo_url, json.dumps(variants, ensure_ascii=False))
         )
         await db.commit()
         return cur.lastrowid
@@ -42,6 +54,8 @@ async def add_product(name: str, price: int, description: str = "", photo_file_i
 async def update_product(pid: int, **fields):
     if not fields:
         return
+    if "variants" in fields and isinstance(fields["variants"], list):
+        fields["variants"] = json.dumps(fields["variants"], ensure_ascii=False)
     sets = ", ".join(f"{k} = ?" for k in fields)
     values = list(fields.values()) + [pid]
     async with aiosqlite.connect(DB_PATH) as db:
@@ -59,14 +73,27 @@ async def get_products(limit: int = 50, offset: int = 0):
         cur = await db.execute(
             "SELECT * FROM products ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)
         )
-        return [dict(r) for r in await cur.fetchall()]
+        rows = [dict(r) for r in await cur.fetchall()]
+        for r in rows:
+            try:
+                r["variants"] = json.loads(r.get("variants") or "[]")
+            except Exception:
+                r["variants"] = []
+        return rows
 
 async def get_product(pid: int):
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         cur = await db.execute("SELECT * FROM products WHERE id = ?", (pid,))
         row = await cur.fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        d = dict(row)
+        try:
+            d["variants"] = json.loads(d.get("variants") or "[]")
+        except Exception:
+            d["variants"] = []
+        return d
 
 async def upsert_user(user_id: int, username: str = None, first_name: str = None, last_name: str = None):
     now = datetime.utcnow().isoformat()
