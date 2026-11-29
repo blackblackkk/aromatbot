@@ -25,7 +25,7 @@ from aiogram.types import (BotCommand, CallbackQuery, ChatMemberUpdated, FSInput
 import catalog
 import config
 import db
-from admin import admin_router
+from api import start_api
 
 log = logging.getLogger("aromatbot")
 router = Router()
@@ -249,16 +249,16 @@ async def main():
         log.warning("ADMIN_IDS не задан — заказы некому отправлять. Напишите боту /myid")
     bot = Bot(config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
-    dp.include_router(admin_router)
     dp.include_router(router)
     await bot.set_my_commands([
         BotCommand(command="start", description="Открыть магазин"),
         BotCommand(command="help", description="Доставка и оплата"),
-        BotCommand(command="admin", description="Админ-панель"),
     ])
     await bot.delete_webhook(drop_pending_updates=False)
     me = await bot.get_me()
     log.info("Бот @%s запущен. Мини-приложение: %s", me.username, config.WEBAPP_URL)
+    # start admin API in background
+    asyncio.create_task(start_api())
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
 
