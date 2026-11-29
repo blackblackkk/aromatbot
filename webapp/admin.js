@@ -24,9 +24,7 @@
       initAdmin();
       return;
     }
-    if (attempt < 15) {
-      setTimeout(() => tryInit(attempt + 1), 400);
-    }
+    if (attempt < 15) setTimeout(() => tryInit(attempt + 1), 400);
   }
 
   function initAdmin() {
@@ -60,8 +58,9 @@
           <h1 class="screen-title">Админка</h1>
         </div>
         <div style="padding:16px">
-          <button class="btn-gold" id="admProducts" style="margin-bottom:12px">Товары</button>
+          <button class="btn-gold" id="admProducts" style="margin-bottom:12px">Мои товары</button>
           <button class="btn-gold" id="admAdd" style="margin-bottom:12px">Добавить товар</button>
+          <button class="btn-gold" id="admCatalog" style="margin-bottom:12px">Каталог (существующие)</button>
           <button class="btn-gold" id="admUsers">Пользователи</button>
           <div id="admContent" style="margin-top:20px"></div>
         </div>
@@ -70,6 +69,7 @@
     el.querySelector(".back").onclick = () => el.remove();
     el.querySelector("#admProducts").onclick = showProducts;
     el.querySelector("#admAdd").onclick = showAdd;
+    el.querySelector("#admCatalog").onclick = showCatalog;
     el.querySelector("#admUsers").onclick = showUsers;
   }
 
@@ -79,12 +79,17 @@
     try {
       const list = await api("/api/admin/products");
       if (!list.length) { box.innerHTML = "Товаров нет"; return; }
-      box.innerHTML = list.map(p => `
-        <div style="border-bottom:1px solid #333;padding:10px 0">
-          <b>#${p.id} ${p.name}</b> — ${p.price} ₽<br>
-          <small>${p.description || ""}</small><br>
-          <button onclick="window._admDel(${p.id})">Удалить</button>
-        </div>`).join("");
+      box.innerHTML = list.map(p => {
+        const vars = (p.variants || []).map(v => `${v.ml || v.title || ""} — ${v.price} ₽`).join(", ");
+        return `
+          <div style="border-bottom:1px solid #333;padding:10px 0">
+            ${p.photo_url ? `<img src="${p.photo_url}" style="width:60px;height:60px;object-fit:cover;border-radius:8px;float:right">` : ""}
+            <b>#${p.id} ${p.name}</b><br>
+            ${vars || (p.price + " ₽")}<br>
+            <small>${p.description || ""}</small><br>
+            <button onclick="window._admDel(${p.id})">Удалить</button>
+          </div>`;
+      }).join("");
       window._admDel = async (id) => {
         if (!confirm("Удалить?")) return;
         await api(`/api/admin/products/${id}`, { method: "DELETE" });
@@ -97,17 +102,66 @@
     const box = document.getElementById("admContent");
     box.innerHTML = `
       <input id="aName" placeholder="Название" style="width:100%;margin:6px 0;padding:8px"><br>
-      <input id="aPrice" placeholder="Цена" type="number" style="width:100%;margin:6px 0;padding:8px"><br>
+      <input id="aPhoto" placeholder="Ссылка на фото (https://...)" style="width:100%;margin:6px 0;padding:8px"><br>
       <textarea id="aDesc" placeholder="Описание" style="width:100%;margin:6px 0;padding:8px"></textarea><br>
+      <b>Объёмы и цены</b><br>
+      <div id="variants">
+        <div class="var-row" style="display:flex;gap:6px;margin:4px 0">
+          <input class="v-ml" placeholder="2 мл" style="flex:1;padding:6px">
+          <input class="v-price" placeholder="Цена" type="number" style="width:90px;padding:6px">
+        </div>
+      </div>
+      <button type="button" id="addVar" style="margin:6px 0">+ ещё объём</button><br>
       <button class="btn-gold" id="aSave">Сохранить</button>`;
+    document.getElementById("addVar").onclick = () => {
+      const div = document.createElement("div");
+      div.className = "var-row";
+      div.style = "display:flex;gap:6px;margin:4px 0";
+      div.innerHTML = `<input class="v-ml" placeholder="10 мл" style="flex:1;padding:6px"><input class="v-price" placeholder="Цена" type="number" style="width:90px;padding:6px">`;
+      document.getElementById("variants").appendChild(div);
+    };
     document.getElementById("aSave").onclick = async () => {
       const name = document.getElementById("aName").value.trim();
-      const price = +document.getElementById("aPrice").value;
+      const photo_url = document.getElementById("aPhoto").value.trim();
       const description = document.getElementById("aDesc").value.trim();
-      if (!name || !price) return alert("Название и цена обязательны");
-      await api("/api/admin/products", { method: "POST", body: JSON.stringify({ name, price, description }) });
+      const variants = [];
+      document.querySelectorAll(".var-row").forEach(row => {
+        const ml = row.querySelector(".v-ml").value.trim();
+        const price = +row.querySelector(".v-price").value;
+        if (ml && price) variants.push({ ml, price });
+      });
+      if (!name || !variants.length) return alert("Название и хотя бы один объём с ценой");
+      await api("/api/admin/products", {
+        method: "POST",
+        body: JSON.stringify({ name, description, photo_url, variants, price: variants[0].price })
+      });
       alert("Добавлено");
       showProducts();
+    };
+  }
+
+  async function showCatalog() {
+    const box = document.getElementById("admContent");
+    box.innerHTML = `
+      <input id="catSearch" placeholder="Поиск по бренду или названию" style="width:100%;margin:6px 0;padding:8px">
+      <div id="catResults"></div>`;
+    const input = document.getElementById("catSearch");
+    let timer;
+    input.oninput = () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const q = input.value.trim();
+        const res = document.getElementById("catResults");
+        res.innerHTML = "Ищу...";
+        try {
+          const list = await api("/api/admin/catalog?q=" + encodeURIComponent(q));
+          res.innerHTML = list.map(p => `
+            <div style="border-bottom:1px solid #333;padding:8px 0">
+              <b>${p.brand} ${p.name}</b><br>
+              <small>id ${p.id} · от ${p.price || "—"} ₽</small>
+            </div>`).join("") || "Ничего не найдено";
+        } catch (e) { res.innerHTML = "Ошибка: " + e.message; }
+      }, 300);
     };
   }
 
@@ -124,6 +178,5 @@
     } catch (e) { box.innerHTML = "Ошибка: " + e.message; }
   }
 
-  // start trying to detect admin after a short delay
   setTimeout(() => tryInit(0), 300);
 })();
