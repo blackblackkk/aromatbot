@@ -1,25 +1,45 @@
 /* Admin panel inside Mini App */
 (() => {
-  const ADMIN_IDS = [7701225112]; // same as in .env
+  const ADMIN_IDS = [7701225112];
   const API = "https://anthony-encouraging-mild-spas.trycloudflare.com";
   const TOKEN = "aromat-admin-2026";
 
-  const tg = window.Telegram && window.Telegram.WebApp;
-  const userId = tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id;
+  function getUserId() {
+    const tg = window.Telegram && window.Telegram.WebApp;
+    if (!tg) return null;
+    try {
+      if (tg.initDataUnsafe && tg.initDataUnsafe.user) return tg.initDataUnsafe.user.id;
+      if (tg.initData) {
+        const params = new URLSearchParams(tg.initData);
+        const user = params.get("user");
+        if (user) return JSON.parse(user).id;
+      }
+    } catch (e) {}
+    return null;
+  }
 
-  if (!userId || !ADMIN_IDS.includes(userId)) return;
+  function tryInit(attempt = 0) {
+    const userId = getUserId();
+    if (userId && ADMIN_IDS.includes(Number(userId))) {
+      initAdmin();
+      return;
+    }
+    if (attempt < 15) {
+      setTimeout(() => tryInit(attempt + 1), 400);
+    }
+  }
 
-  // add admin button to header
-  const header = document.querySelector(".top-actions");
-  if (!header) return;
-  const btn = document.createElement("button");
-  btn.className = "icon-btn";
-  btn.id = "adminBtn";
-  btn.setAttribute("aria-label", "Админка");
-  btn.innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 1 5 5v2h1a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h1V7a5 5 0 0 1 5-5z"/></svg>`;
-  header.prepend(btn);
-
-  btn.addEventListener("click", openAdmin);
+  function initAdmin() {
+    const header = document.querySelector(".top-actions");
+    if (!header || document.getElementById("adminBtn")) return;
+    const btn = document.createElement("button");
+    btn.className = "icon-btn";
+    btn.id = "adminBtn";
+    btn.setAttribute("aria-label", "Админка");
+    btn.innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 1 5 5v2h1a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h1V7a5 5 0 0 1 5-5z"/></svg>`;
+    header.prepend(btn);
+    btn.addEventListener("click", openAdmin);
+  }
 
   async function api(path, opts = {}) {
     const r = await fetch(API + path, {
@@ -103,4 +123,7 @@
         </div>`).join("") || "Нет пользователей";
     } catch (e) { box.innerHTML = "Ошибка: " + e.message; }
   }
+
+  // start trying to detect admin after a short delay
+  setTimeout(() => tryInit(0), 300);
 })();
