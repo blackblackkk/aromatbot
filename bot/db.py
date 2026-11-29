@@ -12,7 +12,7 @@ async def init_db():
             CREATE TABLE IF NOT EXISTS products (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
-                price INTEGER NOT NULL,
+                price INTEGER NOT NULL DEFAULT 0,
                 description TEXT DEFAULT '',
                 photo_url TEXT,
                 variants TEXT DEFAULT '[]',
@@ -20,15 +20,12 @@ async def init_db():
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        # migrate old photo_file_id column if exists
-        try:
-            await db.execute("ALTER TABLE products ADD COLUMN photo_url TEXT")
-        except Exception:
-            pass
-        try:
-            await db.execute("ALTER TABLE products ADD COLUMN variants TEXT DEFAULT '[]'")
-        except Exception:
-            pass
+        # safe migrations
+        for col, typ in [("photo_url", "TEXT"), ("variants", "TEXT DEFAULT '[]'")]:
+            try:
+                await db.execute(f"ALTER TABLE products ADD COLUMN {col} {typ}")
+            except Exception:
+                pass
         await db.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 user_id INTEGER PRIMARY KEY,
@@ -73,12 +70,15 @@ async def get_products(limit: int = 50, offset: int = 0):
         cur = await db.execute(
             "SELECT * FROM products ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)
         )
-        rows = [dict(r) for r in await cur.fetchall()]
-        for r in rows:
+        rows = []
+        for r in await cur.fetchall():
+            d = dict(r)
             try:
-                r["variants"] = json.loads(r.get("variants") or "[]")
+                d["variants"] = json.loads(d.get("variants") or "[]")
             except Exception:
-                r["variants"] = []
+                d["variants"] = []
+            d.setdefault("photo_url", None)
+            rows.append(d)
         return rows
 
 async def get_product(pid: int):
@@ -93,6 +93,7 @@ async def get_product(pid: int):
             d["variants"] = json.loads(d.get("variants") or "[]")
         except Exception:
             d["variants"] = []
+        d.setdefault("photo_url", None)
         return d
 
 async def upsert_user(user_id: int, username: str = None, first_name: str = None, last_name: str = None):
