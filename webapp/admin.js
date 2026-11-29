@@ -61,7 +61,8 @@
           <button class="btn-gold" id="admProducts" style="margin-bottom:12px">Мои товары</button>
           <button class="btn-gold" id="admAdd" style="margin-bottom:12px">Добавить товар</button>
           <button class="btn-gold" id="admCatalog" style="margin-bottom:12px">Каталог (база)</button>
-          <button class="btn-gold" id="admUsers">Пользователи</button>
+          <button class="btn-gold" id="admUsers" style="margin-bottom:12px">Пользователи</button>
+          <button class="btn-gold" id="admReport">Отчёт по пользователям</button>
           <div id="admContent" style="margin-top:20px"></div>
         </div>
       </div>`;
@@ -71,7 +72,7 @@
     el.querySelector("#admAdd").onclick = showAdd;
     el.querySelector("#admCatalog").onclick = () => showCatalog("");
     el.querySelector("#admUsers").onclick = showUsers;
-    // auto-load catalog on open
+    el.querySelector("#admReport").onclick = showReport;
     showCatalog("");
   }
 
@@ -80,7 +81,7 @@
     box.innerHTML = "Загрузка...";
     try {
       const list = await api("/api/admin/products");
-      if (!list.length) { box.innerHTML = "Товаров нет. Добавьте через «Добавить товар» или смотрите каталог."; return; }
+      if (!list.length) { box.innerHTML = "Товаров нет."; return; }
       box.innerHTML = list.map(p => {
         const vars = (p.variants || []).map(v => `${v.ml || v.title || ""} — ${v.price} ₽`).join(", ");
         return `
@@ -178,6 +179,41 @@
           ${u.first_name || ""} ${u.username ? "@"+u.username : ""}<br>
           <small>id ${u.user_id} · ${(u.last_activity||"").slice(0,16)}</small>
         </div>`).join("") || "Нет пользователей";
+    } catch (e) { box.innerHTML = "Ошибка: " + e.message; }
+  }
+
+  async function showReport() {
+    const box = document.getElementById("admContent");
+    box.innerHTML = "Формирую отчёт...";
+    try {
+      const list = await api("/api/admin/users");
+      const total = list.length;
+      const withUsername = list.filter(u => u.username).length;
+      const recent = list.filter(u => {
+        if (!u.last_activity) return false;
+        const d = new Date(u.last_activity);
+        return (Date.now() - d.getTime()) < 24 * 60 * 60 * 1000;
+      }).length;
+      const lines = list.map(u => {
+        const name = [u.first_name, u.last_name].filter(Boolean).join(" ") || "—";
+        const uname = u.username ? "@" + u.username : "—";
+        const act = (u.last_activity || "").slice(0, 16).replace("T", " ");
+        return `${u.user_id}\t${name}\t${uname}\t${act}`;
+      });
+      const text = `Отчёт по пользователям\nВсего: ${total}\nС username: ${withUsername}\nАктивны за 24ч: ${recent}\n\nID\tИмя\tUsername\tПоследняя активност\n` + lines.join("\n");
+      box.innerHTML = `
+        <p><b>Всего:</b> ${total}</p>
+        <p><b>С username:</b> ${withUsername}</p>
+        <p><b>Активны за 24 часа:</b> ${recent}</p>
+        <textarea id="reportText" readonly style="width:100%;height:220px;margin:10px 0;padding:8px;font-size:12px">${text}</textarea>
+        <button class="btn-gold" id="copyReport">Скопировать отчёт</button>
+      `;
+      document.getElementById("copyReport").onclick = () => {
+        const ta = document.getElementById("reportText");
+        ta.select();
+        document.execCommand("copy");
+        alert("Отчёт скопирован");
+      };
     } catch (e) { box.innerHTML = "Ошибка: " + e.message; }
   }
 
