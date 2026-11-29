@@ -24,6 +24,8 @@ from aiogram.types import (BotCommand, CallbackQuery, ChatMemberUpdated, FSInput
 
 import catalog
 import config
+import db
+from admin import admin_router
 
 log = logging.getLogger("aromatbot")
 router = Router()
@@ -55,7 +57,6 @@ def manager_button(shop: dict) -> InlineKeyboardMarkup | None:
 
 
 def menu() -> ReplyKeyboardMarkup:
-    # Заказ из мини-приложения Telegram передаёт боту, только если оно открыто кнопкой клавиатуры
     return ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True, keyboard=[
         [KeyboardButton(text=BTN_SHOP, web_app=WebAppInfo(url=config.WEBAPP_URL))],
         [KeyboardButton(text=BTN_HELP)],
@@ -67,6 +68,7 @@ def menu() -> ReplyKeyboardMarkup:
 @router.message(CommandStart())
 async def start(message: Message):
     u = message.from_user
+    await db.upsert_user(u.id, u.username, u.first_name, u.last_name)
     shop = await catalog.shop()
     text = (f"Здравствуйте{', ' + escape(u.first_name) if u.first_name else ''}!\n\n"
             f"<b>{escape(shop['name'])}</b> — оригинальная парфюмерия: от пробника 2 мл до полного флакона.\n\n"
@@ -75,13 +77,13 @@ async def start(message: Message):
         await message.answer_photo(FSInputFile(LOGO), caption=text, reply_markup=shop_button())
     else:
         await message.answer(text, reply_markup=shop_button())
-    # клавиатура с той же кнопкой: только из неё Telegram позволяет отправить заказ боту
     await message.answer(f"Магазин всегда под рукой — кнопка «{BTN_SHOP}» под полем ввода 👇", reply_markup=menu())
 
 
 @router.message(F.text == BTN_HELP)
 @router.message(Command("help"))
 async def help_(message: Message):
+    await db.upsert_user(message.from_user.id, message.from_user.username, message.from_user.first_name, message.from_user.last_name)
     shop = await catalog.shop()
     ways = "\n".join(f"• {escape(d['title'])} — {money(d['cost']) if d['cost'] else 'бесплатно'}" for d in shop["delivery"])
     free = f"\nПри заказе от {money(shop['free_delivery_from'])} доставка бесплатная." if shop.get("free_delivery_from") else ""
@@ -92,7 +94,6 @@ async def help_(message: Message):
 
 
 async def build_order(payload: dict, user) -> tuple[dict, list[str]]:
-    """Проверяет заказ из приложения и пересчитывает суммы по актуальному каталогу."""
     shop, items = await catalog.shop(), await catalog.items()
     notes, lines = [], []
     for row in payload.get("i", [])[:50]:
@@ -146,12 +147,13 @@ def order_text(o: dict, status: str = "new", admin: bool = False) -> str:
 
 
 def admin_kb(user_id: int, no: str) -> InlineKeyboardMarkup:
-    b = lambda k: InlineKeyboardButton(text=STATUSES[k], callback_data=f"os:{user_id}:{no}:{k}")  # noqa: E731
+    b = lambda k: InlineKeyboardButton(text=STATUSES[k], callback_data=f"os:{user_id}:{no}:{k}")
     return InlineKeyboardMarkup(inline_keyboard=[[b("accepted"), b("shipped")], [b("done"), b("cancelled")]])
 
 
 @router.message(F.web_app_data)
 async def web_app_order(message: Message, bot: Bot):
+    await db.upsert_user(message.from_user.id, message.from_user.username, message.from_user.first_name, message.from_user.last_name)
     try:
         payload = json.loads(message.web_app_data.data)
         if payload.get("t") != "order":
@@ -229,6 +231,7 @@ async def set_status(cb: CallbackQuery, bot: Bot):
 
 @router.message(F.chat.type == "private")
 async def fallback(message: Message):
+    await db.upsert_user(message.from_user.id, message.from_user.username, message.from_user.first_name, message.from_user.last_name)
     await message.answer(f"Каталог, корзина и оформление — в магазине. Нажмите «{BTN_SHOP}» внизу 👇", reply_markup=menu())
 
 
@@ -237,6 +240,7 @@ async def main():
     if not config.BOT_TOKEN:
         sys.exit("Не задан BOT_TOKEN. Локально — впишите его в bot/.env, "
                  "в GitHub — добавьте секрет BOT_TOKEN в Settings → Secrets and variables → Actions.")
+    await db.init_db()
     if config.ORDERS_CHAT_ID:
         log.info("Заявки отправляются в чат %s", config.ORDERS_CHAT_ID)
     elif config.ADMIN_IDS:
@@ -245,10 +249,13 @@ async def main():
         log.warning("ADMIN_IDS не задан — заказы некому отправлять. Напишите боту /myid")
     bot = Bot(config.BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
+    dp.include_router(admin_router)
     dp.include_router(router)
-    await bot.set_my_commands([BotCommand(command="start", description="Открыть магазин"),
-                               BotCommand(command="help", description="Доставка и оплата")])
-    # не сбрасываем накопившиеся сообщения: заказы, отправленные во время перезапуска, не потеряются
+    await bot.set_my_commands([
+        BotCommand(command="start", description="Открыть магазин"),
+        BotCommand(command="help", description="Доставка и оплата"),
+        BotCommand(command="admin", description="Админ-панель"),
+    ])
     await bot.delete_webhook(drop_pending_updates=False)
     me = await bot.get_me()
     log.info("Бот @%s запущен. Мини-приложение: %s", me.username, config.WEBAPP_URL)
