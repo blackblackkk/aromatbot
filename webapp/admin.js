@@ -1,7 +1,7 @@
 /* Admin panel inside Mini App */
 (() => {
   const ADMIN_IDS = [7701225112]; // same as in .env
-  const API = "https://YOUR-TUNNEL-URL.trycloudflare.com"; // replace after Cloudflare Tunnel
+  const API = "https://anthony-encouraging-mild-spas.trycloudflare.com";
   const TOKEN = "aromat-admin-2026";
 
   const tg = window.Telegram && window.Telegram.WebApp;
