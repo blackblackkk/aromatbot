@@ -25,6 +25,17 @@ def safe(handler):
             return web.json_response({"error": str(e), "trace": traceback.format_exc()}, status=500)
     return wrapper
 
+@web.middleware
+async def cors_middleware(request, handler):
+    if request.method == "OPTIONS":
+        resp = web.Response()
+    else:
+        resp = await handler(request)
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Admin-Token"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
+    return resp
+
 @safe
 async def handle_products(request):
     if not is_admin_request(request):
@@ -106,23 +117,13 @@ async def handle_catalog_search(request):
     return web.json_response(result)
 
 async def start_api():
-    app = web.Application()
+    app = web.Application(middlewares=[cors_middleware])
     app.router.add_get("/api/admin/products", handle_products)
     app.router.add_post("/api/admin/products", handle_add_product)
     app.router.add_patch("/api/admin/products/{id}", handle_update_product)
     app.router.add_delete("/api/admin/products/{id}", handle_delete_product)
     app.router.add_get("/api/admin/users", handle_users)
     app.router.add_get("/api/admin/catalog", handle_catalog_search)
-    async def cors_middleware(request, handler):
-        if request.method == "OPTIONS":
-            resp = web.Response()
-        else:
-            resp = await handler(request)
-        resp.headers["Access-Control-Allow-Origin"] = "*"
-        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Admin-Token"
-        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
-        return resp
-    app.middlewares.append(cors_middleware)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", 8080)
