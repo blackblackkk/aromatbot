@@ -1,6 +1,7 @@
 """Simple HTTP API for Mini App admin panel."""
 import json
 import logging
+import traceback
 from pathlib import Path
 from aiohttp import web
 
@@ -15,12 +16,23 @@ def is_admin_request(request) -> bool:
     token = request.headers.get("X-Admin-Token") or request.query.get("token")
     return token == ADMIN_SECRET
 
+def safe(handler):
+    async def wrapper(request):
+        try:
+            return await handler(request)
+        except Exception as e:
+            log.exception("API error")
+            return web.json_response({"error": str(e), "trace": traceback.format_exc()}, status=500)
+    return wrapper
+
+@safe
 async def handle_products(request):
     if not is_admin_request(request):
         return web.json_response({"error": "forbidden"}, status=403)
     products = await db.get_products(limit=100)
     return web.json_response(products)
 
+@safe
 async def handle_add_product(request):
     if not is_admin_request(request):
         return web.json_response({"error": "forbidden"}, status=403)
@@ -36,6 +48,7 @@ async def handle_add_product(request):
     )
     return web.json_response({"id": pid})
 
+@safe
 async def handle_update_product(request):
     if not is_admin_request(request):
         return web.json_response({"error": "forbidden"}, status=403)
@@ -47,6 +60,7 @@ async def handle_update_product(request):
     await db.update_product(pid, **fields)
     return web.json_response({"ok": True})
 
+@safe
 async def handle_delete_product(request):
     if not is_admin_request(request):
         return web.json_response({"error": "forbidden"}, status=403)
@@ -54,14 +68,15 @@ async def handle_delete_product(request):
     await db.delete_product(pid)
     return web.json_response({"ok": True})
 
+@safe
 async def handle_users(request):
     if not is_admin_request(request):
         return web.json_response({"error": "forbidden"}, status=403)
     users = await db.get_users(limit=100)
     return web.json_response(users)
 
+@safe
 async def handle_catalog_search(request):
-    """Search existing catalog products (from catalog.json)."""
     if not is_admin_request(request):
         return web.json_response({"error": "forbidden"}, status=403)
     q = (request.query.get("q") or "").lower().strip()
