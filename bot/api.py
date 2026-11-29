@@ -26,7 +26,6 @@ async def handle_add_product(request):
         return web.json_response({"error": "forbidden"}, status=403)
     data = await request.json()
     variants = data.get("variants") or []
-    # base price = first variant price or explicit price
     price = int(data.get("price") or (variants[0]["price"] if variants else 0))
     pid = await db.add_product(
         data.get("name", "").strip(),
@@ -66,6 +65,7 @@ async def handle_catalog_search(request):
     if not is_admin_request(request):
         return web.json_response({"error": "forbidden"}, status=403)
     q = (request.query.get("q") or "").lower().strip()
+    limit = min(int(request.query.get("limit") or 100), 200)
     if not CATALOG_PATH.exists():
         return web.json_response([])
     try:
@@ -76,7 +76,6 @@ async def handle_catalog_search(request):
     items = cat.get("items") or []
     result = []
     for r in items:
-        # r = [id, section, brand_idx, name, price, img, chunk]
         brand = brands[r[2]] if r[2] < len(brands) else ""
         name = r[3]
         if not q or q in brand.lower() or q in name.lower():
@@ -87,7 +86,7 @@ async def handle_catalog_search(request):
                 "price": r[4],
                 "img": r[5],
             })
-            if len(result) >= 50:
+            if len(result) >= limit:
                 break
     return web.json_response(result)
 
