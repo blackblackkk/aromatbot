@@ -289,3 +289,8 @@ img { display: block; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+#admContent article {padding:16px 0;border-bottom:1px solid #8885;overflow-wrap:anywhere}
+#admContent :is(input,textarea,select,button) {min-width:0;padding:11px;margin:5px 0;border:1px solid #96866b;border-radius:9px}
+#admContent :is(input,textarea,select) {width:100%;background:white;color:#222;font-size:16px}
+#admContent textarea {min-height:100px}
+#admContent button:not(.btn-gold) {color:inherit}

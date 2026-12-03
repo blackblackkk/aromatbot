@@ -54,6 +54,15 @@
     }
     try {
       const [cat, shop] = await Promise.all([getJSON("data/catalog.json"), getJSON("data/shop.json")]);
+      const edits = await getJSON(shop.admin_api + "/api/changes");
+      cat.items = cat.items.filter(r => !(r[0] in edits));
+      for (const [id,p] of Object.entries(edits)) {
+        if (!p) continue;
+        let b = cat.brands.indexOf(p.brand);
+        if (b < 0) b = cat.brands.push(p.brand)-1;
+        cat.items.unshift([+id,p.section,b,p.name,Math.min(...p.v.map(v=>v[1])),p.ph[0] || "",null]);
+      }
+      S.edits = edits;
       S.brands = cat.brands;
       S.shop = shop;
       S.items = cat.items.map((r, pos) => {
@@ -67,6 +76,7 @@
       $("#splash").innerHTML = '<p style="color:#8e8476;padding:24px;text-align:center">Каталог не загрузился. Проверьте интернет и откройте магазин ещё раз.</p>';
       return;
     }
+    window.startAdmin(S,details,esc);
     bindHome();
     applyFilters();
     updateCartUI();
@@ -83,6 +93,7 @@
   }
 
   async function details(item) {
+    if (S.edits[item.id]) return S.edits[item.id];
     if (!S.chunks.has(item.chunk)) S.chunks.set(item.chunk, getJSON(`data/p/${item.chunk}.json`));
     const chunk = await S.chunks.get(item.chunk);
     return chunk[item.id];

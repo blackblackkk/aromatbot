@@ -47,11 +47,20 @@ async function getJSON(path) {
 export async function buildOrder(payload, user) {
   const [shop, cat] = await Promise.all([getJSON("data/shop.json"), getJSON("data/catalog.json")]);
   const byId = new Map(cat.items.map((r) => [r[0], r]));
+  const response = await fetch(shop.admin_api + "/api/changes");
+  if (!response.ok) throw new Error("Каталог недоступен");
+  const edits = await response.json();
   const lines = [];
   const notes = [];
   for (const row of (payload.i || []).slice(0, 50)) {
     const [pid, vi] = [Number(row[0]), Number(row[1])];
     const qty = Math.max(1, Math.min(50, Number(row[2]) || 1));
+    if (pid in edits) {
+      const p = edits[pid], v = p?.v[vi];
+      if (!v) notes.push("Позиция больше недоступна");
+      else lines.push({product:p.brand+" "+p.name,variant:v[0],price:v[1],qty});
+      continue;
+    }
     const r = byId.get(pid);
     const variants = r ? ((await getJSON(`data/p/${r[6]}.json`))[String(pid)] || {}).v || [] : [];
     if (!r || !variants[vi]) { notes.push("Часть товаров больше не продаётся — мы убрали их из заказа."); continue; }
