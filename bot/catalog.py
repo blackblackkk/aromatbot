@@ -29,16 +29,19 @@ async def shop() -> dict:
     return await _get("data/shop.json")
 
 
-async def items() -> dict[int, dict]:
-    hit = _cache.get("items")
-    if hit and time.time() - hit[0] < TTL:
-        return hit[1]
+async def items():
+    import db
     cat = await _get("data/catalog.json")
-    by_id = {r[0]: {"id": r[0], "brand": cat["brands"][r[2]], "name": r[3], "chunk": r[6]} for r in cat["items"]}
-    _cache["items"] = (time.time(), by_id)
-    return by_id
+    result = {r[0]: dict(id=r[0],brand=cat["brands"][r[2]],name=r[3],chunk=r[6]) for r in cat["items"]}
+    for key, p in (await db.changes()).items():
+        if p is None:
+            result.pop(key,None)
+        else:
+            result[key] = dict(id=key, **p)
+    return result
 
-
-async def variants(item: dict) -> list:
+async def variants(item):
+    if "v" in item:
+        return item["v"]
     chunk = await _get(f"data/p/{item['chunk']}.json")
     return chunk.get(str(item["id"]), {}).get("v", [])

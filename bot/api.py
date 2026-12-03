@@ -1,131 +1,67 @@
-"""Simple HTTP API for Mini App admin panel."""
-import json
-import logging
-import traceback
-from pathlib import Path
+import secrets
+import time
 from aiohttp import web
-
+from aiogram.utils.web_app import safe_parse_webapp_init_data
+import config
 import db
 
-log = logging.getLogger("aromatbot.api")
-
-ADMIN_SECRET = "aromat-admin-2026"
-CATALOG_PATH = Path(__file__).resolve().parent.parent / "webapp" / "data" / "catalog.json"
-
-def is_admin_request(request) -> bool:
-    token = request.headers.get("X-Admin-Token") or request.query.get("token")
-    return token == ADMIN_SECRET
-
-def safe(handler):
-    async def wrapper(request):
-        try:
-            return await handler(request)
-        except Exception as e:
-            log.exception("API error")
-            return web.json_response({"error": str(e), "trace": traceback.format_exc()}, status=500)
-    return wrapper
-
 @web.middleware
-async def cors_middleware(request, handler):
-    if request.method == "OPTIONS":
-        resp = web.Response()
-    else:
-        resp = await handler(request)
-    resp.headers["Access-Control-Allow-Origin"] = "*"
-    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Admin-Token"
-    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
-    return resp
-
-@safe
-async def handle_products(request):
-    if not is_admin_request(request):
-        return web.json_response({"error": "forbidden"}, status=403)
-    products = await db.get_products(limit=100)
-    return web.json_response(products)
-
-@safe
-async def handle_add_product(request):
-    if not is_admin_request(request):
-        return web.json_response({"error": "forbidden"}, status=403)
-    data = await request.json()
-    variants = data.get("variants") or []
-    price = int(data.get("price") or (variants[0]["price"] if variants else 0))
-    pid = await db.add_product(
-        data.get("name", "").strip(),
-        price,
-        data.get("description", ""),
-        data.get("photo_url"),
-        variants
-    )
-    return web.json_response({"id": pid})
-
-@safe
-async def handle_update_product(request):
-    if not is_admin_request(request):
-        return web.json_response({"error": "forbidden"}, status=403)
-    pid = int(request.match_info["id"])
-    data = await request.json()
-    fields = {k: v for k, v in data.items() if k in ("name", "price", "description", "photo_url", "variants")}
-    if "price" in fields:
-        fields["price"] = int(fields["price"])
-    await db.update_product(pid, **fields)
-    return web.json_response({"ok": True})
-
-@safe
-async def handle_delete_product(request):
-    if not is_admin_request(request):
-        return web.json_response({"error": "forbidden"}, status=403)
-    pid = int(request.match_info["id"])
-    await db.delete_product(pid)
-    return web.json_response({"ok": True})
-
-@safe
-async def handle_users(request):
-    if not is_admin_request(request):
-        return web.json_response({"error": "forbidden"}, status=403)
-    users = await db.get_users(limit=100)
-    return web.json_response(users)
-
-@safe
-async def handle_catalog_search(request):
-    if not is_admin_request(request):
-        return web.json_response({"error": "forbidden"}, status=403)
-    q = (request.query.get("q") or "").lower().strip()
-    limit = min(int(request.query.get("limit") or 100), 200)
-    if not CATALOG_PATH.exists():
-        return web.json_response([])
+async def cors(request, handler):
     try:
-        cat = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+        response = web.Response() if request.method == "OPTIONS" else await handler(request)
+    except web.HTTPException as exc:
+        response = web.Response(status=exc.status,text=exc.text)
+    response.headers.update({"Access-Control-Allow-Origin":"*",
+        "Access-Control-Allow-Headers":"Content-Type, X-Telegram",
+        "Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS",
+        "Cache-Control":"no-store"})
+    return response
+
+async def handle(request):
+    if request.path == "/api/changes":
+        return web.json_response(await db.changes())
+    try:
+        data = safe_parse_webapp_init_data(config.BOT_TOKEN, request.headers["X-Telegram"])
+        user = data.user
+        if not user or not 0 <= time.time()-data.auth_date.timestamp() <= 86400:
+            raise ValueError()
     except Exception:
-        return web.json_response([])
-    brands = cat.get("brands") or []
-    items = cat.get("items") or []
-    result = []
-    for r in items:
-        brand = brands[r[2]] if r[2] < len(brands) else ""
-        name = r[3]
-        if not q or q in brand.lower() or q in name.lower():
-            result.append({
-                "id": r[0],
-                "brand": brand,
-                "name": name,
-                "price": r[4],
-                "img": r[5],
-            })
-            if len(result) >= limit:
-                break
-    return web.json_response(result)
+        raise web.HTTPUnauthorized(text="Откройте магазин заново в Telegram")
+    if request.path == "/api/activity":
+        await db.upsert_user(user.id,user.username,user.first_name,user.last_name)
+        return web.json_response({"admin":user.id in config.ADMIN_IDS})
+    if user.id not in config.ADMIN_IDS:
+        raise web.HTTPForbidden()
+    if request.path.endswith("/users"):
+        return web.json_response(await db.get_users(-1))
+    key = int(request.match_info["id"]) if "id" in request.match_info else 5000000000+secrets.randbelow(10**12)
+    p = None
+    if request.method != "DELETE":
+        try:
+            p = await request.json()
+            p = {k:p[k] for k in ("brand","name","section","ph","d","v","c")}
+            if not (p["name"].strip() and isinstance(p["brand"],str) and isinstance(p["d"],str)
+                    and p["section"] in (0,1) and isinstance(p["c"],dict)
+                    and isinstance(p["ph"],list) and all(isinstance(f,str) and not any(ch in f for ch in '"<>') and (": " not in f and (":" not in f or f.startswith("https://"))) for f in p["ph"])
+                    and p["v"] and all(v[0].strip() and type(v[1]) is int and v[1]>0 for v in p["v"])):
+                raise ValueError()
+        except (ValueError,KeyError,TypeError,IndexError,AttributeError):
+            raise web.HTTPBadRequest(text="Проверьте название, фото, объёмы и цены")
+    await db.save(key,p)
+    return web.json_response({"id":key})
+
+def application():
+    app = web.Application(middlewares=[cors])
+    app.router.add_get("/api/changes",handle)
+    app.router.add_post("/api/activity",handle)
+    app.router.add_get("/api/admin/users",handle)
+    path = "/api/admin/products"
+    app.router.add_post(path,handle)
+    app.router.add_patch(path+"/{id:[0-9]+}",handle)
+    app.router.add_delete(path+"/{id:[0-9]+}",handle)
+    return app
 
 async def start_api():
-    app = web.Application(middlewares=[cors_middleware])
-    app.router.add_get("/api/admin/products", handle_products)
-    app.router.add_post("/api/admin/products", handle_add_product)
-    app.router.add_patch("/api/admin/products/{id}", handle_update_product)
-    app.router.add_delete("/api/admin/products/{id}", handle_delete_product)
-    app.router.add_get("/api/admin/users", handle_users)
-    app.router.add_get("/api/admin/catalog", handle_catalog_search)
-    runner = web.AppRunner(app)
+    runner = web.AppRunner(application())
     await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", 8080)
-    await site.start()
-    log.info("Admin API listening on :8080")
+    await web.TCPSite(runner,"0.0.0.0",8080).start()

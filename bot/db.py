@@ -1,10 +1,11 @@
 """SQLite storage for admin products and user activity."""
+import os
 import aiosqlite
 import json
 from pathlib import Path
 from datetime import datetime
 
-DB_PATH = Path(__file__).resolve().parent / "admin.db"
+DB_PATH = Path(os.getenv("DB_PATH", Path(__file__).resolve().parent / "admin.db"))
 
 async def init_db():
     async with aiosqlite.connect(DB_PATH) as db:
@@ -36,6 +37,7 @@ async def init_db():
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        await db.execute("CREATE TABLE IF NOT EXISTS edits(id INTEGER PRIMARY KEY, data TEXT)")
         await db.commit()
 
 async def add_product(name: str, price: int, description: str = "", photo_url: str = None, variants: list = None) -> int:
@@ -117,3 +119,21 @@ async def get_users(limit: int = 100):
             "SELECT * FROM users ORDER BY last_activity DESC LIMIT ?", (limit,)
         )
         return [dict(r) for r in await cur.fetchall()]
+
+async def changes():
+    result = {}
+    for p in await get_products(-1):
+        v = [[x.get("ml") or x.get("title"), x["price"]] for x in p["variants"]]
+        result[4000000000+p["id"]] = dict(name=p["name"], brand="", section=0,
+            d=p["description"], ph=[p["photo_url"]] if p["photo_url"] else [],
+            v=v or [["Флакон",p["price"]]])
+    async with aiosqlite.connect(DB_PATH) as conn:
+        async with conn.execute("SELECT id,data FROM edits") as rows:
+            async for key, data in rows:
+                result[key] = json.loads(data)
+    return result
+
+async def save(key, data):
+    async with aiosqlite.connect(DB_PATH) as conn:
+        await conn.execute("INSERT OR REPLACE INTO edits VALUES (?,?)",(key,json.dumps(data)))
+        await conn.commit()
