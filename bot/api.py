@@ -64,4 +64,4 @@ def application():
 async def start_api():
     runner = web.AppRunner(application())
     await runner.setup()
-    await web.TCPSite(runner,"0.0.0.0",8080).start()
+    await web.TCPSite(runner,"127.0.0.1",8080).start()
