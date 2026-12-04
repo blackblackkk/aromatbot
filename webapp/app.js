@@ -50,7 +50,7 @@
       try { tg.setHeaderColor("#000000"); tg.setBackgroundColor("#000000"); } catch (e) { /* старый клиент */ }
       try { if (tg.isVersionAtLeast("7.7")) tg.disableVerticalSwipes(); } catch (e) { /* старый клиент */ }
       tg.BackButton.onClick(back);
-      restoreCloudCart();
+      S.restore = restoreCloudCart();
     }
     try {
       const [cat, shop] = await Promise.all([getJSON("data/catalog.json"), getJSON("data/shop.json")]);
@@ -76,12 +76,18 @@
       $("#splash").innerHTML = '<p style="color:#8e8476;padding:24px;text-align:center">Каталог не загрузился. Проверьте интернет и откройте магазин ещё раз.</p>';
       return;
     }
+    await S.restore;
     window.startAdmin(S,details,esc);
+    for (const name of ["pointerdown","keydown","scroll"]) {
+      document.addEventListener(name,()=>visit(),{passive:true,capture:true});
+    }
+    document.addEventListener("visibilitychange",()=>visit(true));
     bindHome();
     applyFilters();
     updateCartUI();
     setTimeout(() => $("#splash").classList.add("gone"), 350);
     resumePendingCheckout();
+    if (new URLSearchParams(location.search).get("cart")==="1" && !S.stack.length) openCart();
     const start = new URLSearchParams(location.search).get("p") || initUnsafe.start_param;
     if (start && S.byId.has(+String(start).replace(/\D/g, ""))) openProduct(+String(start).replace(/\D/g, ""));
   }
@@ -115,12 +121,21 @@
   }
 
   function restoreCloudCart() {
-    try {
-      if (!tg.isVersionAtLeast("6.9") || Object.keys(S.cart).length) return;
-      tg.CloudStorage.getItem(CART_KEY, (err, value) => {
-        if (!err && value) { try { S.cart = JSON.parse(value) || {}; updateCartUI(); } catch (e) { /* битые данные */ } }
-      });
-    } catch (e) { /* старый клиент */ }
+    return new Promise(resolve => {
+      try {
+        if (!tg.isVersionAtLeast("6.9") || Object.keys(S.cart).length) return resolve();
+        let waiting=true;
+        const timer=setTimeout(()=>{waiting=false;resolve()},2500);
+        tg.CloudStorage.getItem(CART_KEY,(err,value)=>{
+          if (!waiting) return;
+          clearTimeout(timer);
+          if (!err && value) {
+            try { S.cart=JSON.parse(value)||{}; } catch {}
+          }
+          resolve();
+        });
+      } catch { resolve(); }
+    });
   }
 
   // ---------- главная: фильтры, поиск, сетка ----------
@@ -397,7 +412,23 @@
   function cartTotal() { return cartLines().reduce((s, l) => s + l.price * l.qty, 0); }
   function cartCount() { return cartLines().reduce((s, l) => s + l.qty, 0); }
 
+  let lastVisit=0, lastKind="", purchased=false;
+  function visit(force=false, ordered=false) {
+    if (!S.shop || !tg?.initData) return;
+    const kind=ordered ? "ordered" : cartCount() ? "cart" : "browse";
+    if (kind==="cart") purchased=false;
+    if (ordered) purchased=true;
+    if (purchased && !ordered) return;
+    if (!force && kind===lastKind && Date.now()-lastVisit<20000) return;
+    lastVisit=Date.now();
+    lastKind=kind;
+    fetch(S.shop.admin_api+"/api/visit",{
+      method:"POST", headers:{"X-Telegram":tg.initData}, body:kind, keepalive:true
+    }).catch(()=>{lastVisit=0});
+  }
+
   function updateCartUI() {
+    visit();
     const n = cartCount();
     $("#cartBadge").hidden = !n;
     $("#cartBadge").textContent = n;
@@ -562,6 +593,7 @@
     if (canSend) {
       if (data.length > 4000) { toast("Слишком большой заказ — разделите его на два"); return; }
       haptic("success");
+      visit(true,true);
       S.cart = {}; save(CART_KEY, S.cart); save(PENDING_KEY, false);
       showDone();
       setTimeout(() => tg.sendData(data), 900); // Telegram закроет приложение и передаст заказ боту
@@ -600,6 +632,7 @@
       const res = await r.json().catch(() => ({}));
       if (!r.ok || !res.ok) throw new Error(res.error || "Сервер не ответил");
       haptic("success");
+      visit(true,true);
       S.cart = {}; save(CART_KEY, S.cart); save(PENDING_KEY, false); updateCartUI();
       showDone();
     } catch (e) {
