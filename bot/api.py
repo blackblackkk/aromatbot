@@ -1,3 +1,4 @@
+import website
 import reminders
 import secrets
 import time
@@ -16,11 +17,19 @@ async def cors(request, handler):
         "Access-Control-Allow-Headers":"Content-Type, X-Telegram",
         "Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS",
         "Cache-Control":"no-store"})
+    origin=request.headers.get("Origin")
+    if origin in website.ORIGINS:
+        response.headers["Access-Control-Allow-Origin"]=origin
+        response.headers["Access-Control-Allow-Credentials"]="true"
+    response.headers["Vary"]="Origin"
     return response
 
 async def handle(request):
     if request.path == "/api/changes":
         return web.json_response(await db.changes())
+    if request.path.startswith("/api/admin/") and "X-Telegram" not in request.headers:
+        website.admin(request)
+        return await manage(request)
     try:
         data = safe_parse_webapp_init_data(config.BOT_TOKEN, request.headers["X-Telegram"])
         user = data.user
@@ -39,6 +48,9 @@ async def handle(request):
         return web.json_response({"admin":user.id in config.ADMIN_IDS})
     if user.id not in config.ADMIN_IDS:
         raise web.HTTPForbidden()
+    return await manage(request)
+
+async def manage(request):
     if request.path.endswith("/users"):
         return web.json_response(await db.get_users(-1))
     key = int(request.match_info["id"]) if "id" in request.match_info else 5000000000+secrets.randbelow(10**12)
@@ -59,6 +71,7 @@ async def handle(request):
 
 def application():
     app = web.Application(middlewares=[cors])
+    website.register(app)
     app.router.add_post("/api/visit",handle)
     app.router.add_get("/api/changes",handle)
     app.router.add_post("/api/activity",handle)

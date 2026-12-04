@@ -26,6 +26,7 @@ import catalog
 import config
 import db
 import reminders
+import website
 from api import start_api
 
 log = logging.getLogger("aromatbot")
@@ -65,6 +66,20 @@ def menu() -> ReplyKeyboardMarkup:
 
 
 # ---------- покупатель ----------
+
+@router.message(Command("admin"), F.chat.type == "private")
+async def website_login(message: Message):
+    uid = message.from_user.id
+    if uid not in config.ADMIN_IDS:
+        await message.answer("Доступ только для администраторов.")
+        return
+    code = website.issue(uid)
+    await message.answer(
+        "Вход на https://aromatno.shop/admin/\n"
+        f"Одноразовый код на 5 минут\n<code>{code}</code>\n"
+        "Не пересылайте его другим людям.", protect_content=True,
+        disable_web_page_preview=True)
+
 
 @router.message(CommandStart())
 async def start(message: Message):
