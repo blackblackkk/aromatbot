@@ -142,6 +142,13 @@ export default async (req) => {
   }
   if (!delivered) return json(502, { ok: false, error: "Не удалось передать заказ менеджеру" });
   try {
+    const shop = await getJSON("data/shop.json");
+    const r = await fetch(shop.admin_api+"/api/visit", {
+      method:"POST",headers:{"X-Telegram":body.initData},body:"ordered",signal:AbortSignal.timeout(3000)
+    });
+    if (!r.ok) console.warn("Reminder cancellation",r.status);
+  } catch { console.warn("Reminder cancellation unavailable"); }
+  try {
     await tg("sendMessage", { chat_id: user.id, parse_mode: "HTML",
       text: `✅ <b>Заказ №${order.no} оформлен</b>\n\nМенеджер свяжется с вами для уточнения деталей.${notes.length ? "\n\n" + notes.join("\n") : ""}`,
       ...(manager ? { reply_markup: { inline_keyboard: [[{ text: "💬 Написать менеджеру", url: `https://t.me/${manager}` }]] } } : {}) });

@@ -25,6 +25,7 @@ from aiogram.types import (BotCommand, CallbackQuery, ChatMemberUpdated, FSInput
 import catalog
 import config
 import db
+import reminders
 from api import start_api
 
 log = logging.getLogger("aromatbot")
@@ -58,7 +59,7 @@ def manager_button(shop: dict) -> InlineKeyboardMarkup | None:
 
 def menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(resize_keyboard=True, is_persistent=True, keyboard=[
-        [KeyboardButton(text=BTN_SHOP, web_app=WebAppInfo(url=config.WEBAPP_URL))],
+        [KeyboardButton(text=BTN_SHOP)],
         [KeyboardButton(text=BTN_HELP)],
     ])
 
@@ -68,6 +69,8 @@ def menu() -> ReplyKeyboardMarkup:
 @router.message(CommandStart())
 async def start(message: Message):
     u = message.from_user
+    if message.chat.type == "private":
+        await reminders.event(u.id,"start")
     await db.upsert_user(u.id, u.username, u.first_name, u.last_name)
     shop = await catalog.shop()
     text = (f"Здравствуйте{', ' + escape(u.first_name) if u.first_name else ''}!\n\n"
@@ -78,6 +81,23 @@ async def start(message: Message):
     else:
         await message.answer(text, reply_markup=shop_button())
     await message.answer(f"Магазин всегда под рукой — кнопка «{BTN_SHOP}» под полем ввода 👇", reply_markup=menu())
+
+
+@router.message(F.text == BTN_SHOP)
+async def open_shop(message: Message):
+    await message.answer("Откройте каталог 👇",reply_markup=shop_button())
+
+
+@router.callback_query(F.data == "reminders_off")
+async def mute(cb: CallbackQuery):
+    await reminders.event(cb.from_user.id,"off")
+    await cb.answer("Напоминания отключены. Включить снова — /reminders",show_alert=True)
+
+
+@router.message(Command("reminders"))
+async def enable(message: Message):
+    await reminders.event(message.from_user.id,"on")
+    await message.answer("Напоминания включены.")
 
 
 @router.message(F.text == BTN_HELP)
@@ -166,6 +186,7 @@ async def web_app_order(message: Message, bot: Bot):
         log.exception("bad order payload")
         await message.answer("Не получилось принять заказ. Попробуйте ещё раз или напишите менеджеру.", reply_markup=menu())
         return
+    await reminders.event(message.from_user.id,"ordered")
     extra = ("\n\n" + "\n".join(notes)) if notes else ""
     shop = await catalog.shop()
     await message.answer(f"✅ <b>Заказ №{order['no']} оформлен</b>\n\n"
@@ -241,6 +262,7 @@ async def main():
         sys.exit("Не задан BOT_TOKEN. Локально — впишите его в bot/.env, "
                  "в GitHub — добавьте секрет BOT_TOKEN в Settings → Secrets and variables → Actions.")
     await db.init_db()
+    await reminders.init()
     if config.ORDERS_CHAT_ID:
         log.info("Заявки отправляются в чат %s", config.ORDERS_CHAT_ID)
     elif config.ADMIN_IDS:
@@ -259,6 +281,7 @@ async def main():
     log.info("Бот @%s запущен. Мини-приложение: %s", me.username, config.WEBAPP_URL)
     # start admin API in background
     asyncio.create_task(start_api())
+    worker = asyncio.create_task(reminders.run(bot))
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
 

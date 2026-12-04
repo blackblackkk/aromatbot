@@ -1,3 +1,4 @@
+import reminders
 import secrets
 import time
 from aiohttp import web
@@ -27,6 +28,12 @@ async def handle(request):
             raise ValueError()
     except Exception:
         raise web.HTTPUnauthorized(text="Откройте магазин заново в Telegram")
+    if request.path == "/api/visit":
+        kind = await request.text()
+        if kind not in ("cart","browse","ordered"):
+            raise web.HTTPBadRequest()
+        await reminders.event(user.id,kind)
+        return web.json_response({"ok":True})
     if request.path == "/api/activity":
         await db.upsert_user(user.id,user.username,user.first_name,user.last_name)
         return web.json_response({"admin":user.id in config.ADMIN_IDS})
@@ -52,6 +59,7 @@ async def handle(request):
 
 def application():
     app = web.Application(middlewares=[cors])
+    app.router.add_post("/api/visit",handle)
     app.router.add_get("/api/changes",handle)
     app.router.add_post("/api/activity",handle)
     app.router.add_get("/api/admin/users",handle)
