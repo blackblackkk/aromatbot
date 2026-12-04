@@ -47,10 +47,11 @@ nginx -t
 systemctl reload nginx
 curl -fsS --max-time 15 "https://$host/api/changes" -o /dev/null
 python3 -m py_compile bot/website.py bot/api.py bot/main.py
+[[ -f /etc/aromatno/admin-password ]] || python3 bot/site_password.py
 systemctl restart aromatbot
 for i in {1..20}; do
   if curl -fsS --max-time 4 "https://$host/api/site/status" 2>/dev/null | grep -q '"ready": true'; then
-    echo 'Готово. Отправьте /admin боту в личном чате и откройте https://aromatno.shop/admin/'
+    echo 'Готово. Откройте https://aromatno.shop/admin/'
     exit 0
   fi
   sleep 2

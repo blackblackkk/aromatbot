@@ -12,7 +12,7 @@ async def cors(request, handler):
     try:
         response = web.Response() if request.method == "OPTIONS" else await handler(request)
     except web.HTTPException as exc:
-        response = web.Response(status=exc.status,text=exc.text)
+        response = web.Response(status=exc.status,text=exc.text,headers=exc.headers)
     response.headers.update({"Access-Control-Allow-Origin":"*",
         "Access-Control-Allow-Headers":"Content-Type, X-Telegram",
         "Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS",

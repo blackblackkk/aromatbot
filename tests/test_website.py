@@ -1,3 +1,4 @@
+import os, secrets, site_password
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,11 @@ class Site(unittest.IsolatedAsyncioTestCase):
         self.tmp=tempfile.TemporaryDirectory()
         db.DB_PATH=Path(self.tmp.name)/'test.db'
         config.ADMIN_IDS=[123]
+        website.sessions.clear()
+        website.attempts.clear()
+        site_password.FILE=Path(self.tmp.name)/'password'
+        self.password=secrets.token_urlsafe(16)
+        site_password.save(self.password,os.getuid())
         await db.init_db()
         self.client=TestClient(TestServer(api.application()))
         await self.client.start_server()
@@ -22,12 +28,11 @@ class Site(unittest.IsolatedAsyncioTestCase):
         c=self.client
         url='/api/admin/visitors'
         self.assertEqual((await c.get(url,headers=self.h)).status,401)
-        with self.assertRaises(PermissionError):website.issue(999)
-        code=website.issue(123)
+        code=self.password
         r=await c.post('/api/site/login',data=code,headers=self.h)
         self.assertEqual(r.status,200)
         self.assertEqual(r.headers['Access-Control-Allow-Credentials'],'true')
-        self.assertEqual((await c.post('/api/site/login',data=code,headers=self.h)).status,401)
+        self.assertEqual((await c.post('/api/site/login',data=code,headers=self.h)).status,200)
         cookie=r.cookies[website.COOKIE]
         self.assertTrue(cookie['secure'] and cookie['httponly'])
         h={**self.h,'Cookie':website.COOKIE+'='+cookie.value}
@@ -49,5 +54,16 @@ class Site(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await (await c.get('/api/changes')).json())[key])
         await c.post('/api/site/logout',headers=h)
         self.assertEqual((await c.get(url,headers=h)).status,401)
+
+    async def test_limit_and_rotation(self):
+        self.assertEqual(site_password.FILE.stat().st_mode & 0o777,0o600)
+        site_password.save(secrets.token_urlsafe(16),os.getuid())
+        self.assertFalse(site_password.verify(self.password))
+        for _ in range(5):
+            r=await self.client.post('/api/site/login',data=self.password,headers=self.h)
+            self.assertEqual(r.status,401)
+        r=await self.client.post('/api/site/login',data=self.password,headers=self.h)
+        self.assertEqual(r.status,429)
+        self.assertIn('Retry-After',r.headers)
 
 if __name__=='__main__':unittest.main()

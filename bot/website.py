@@ -8,12 +8,14 @@ import secrets
 import time
 import aiosqlite
 from aiohttp import web
-import config
+import site_password
+from collections import deque
 import db
 
 ORIGINS = {"https://aromatno.shop", "https://www.aromatno.shop"}
 COOKIE = "__Host-aromo"
-codes, sessions = {}, {}
+sessions = {}
+attempts = deque()
 
 
 def digest(value):
@@ -22,22 +24,9 @@ def digest(value):
 
 def prune():
     now = time.time()
-    for pool in (codes, sessions):
-        for key, (_, expiry) in list(pool.items()):
-            if expiry <= now:
-                del pool[key]
-
-
-def issue(uid):
-    if uid not in config.ADMIN_IDS:
-        raise PermissionError()
-    prune()
-    for k, (owner, _) in list(codes.items()):
-        if owner == uid:
-            del codes[k]
-    value = secrets.token_hex(10)
-    codes[digest(value)] = (uid, time.time()+300)
-    return value
+    for key, expiry in list(sessions.items()):
+        if expiry <= now:
+            del sessions[key]
 
 
 def check_origin(request):
@@ -48,21 +37,34 @@ def check_origin(request):
 def admin(request):
     check_origin(request)
     prune()
-    uid, _ = sessions.get(digest(request.cookies.get(COOKIE, "")), (None, 0))
-    if uid not in config.ADMIN_IDS:
+    if digest(request.cookies.get(COOKIE, "")) not in sessions:
         raise web.HTTPUnauthorized()
-    return uid
 
 
 async def login(request):
     check_origin(request)
     prune()
-    code = (await request.text()).strip()
-    uid, _ = codes.pop(digest(code), (None, 0))
-    if uid not in config.ADMIN_IDS:
-        raise web.HTTPUnauthorized(text="Код неверен или истёк. Отправьте /admin боту ещё раз.")
+    password = await request.text()
+    if not password or len(password.encode()) > 512:
+        raise web.HTTPBadRequest(text="Проверьте пароль.")
+    # Shared cap also works behind the existing loopback reverse proxy.
+    now = time.monotonic()
+    while attempts and attempts[0] <= now-900:
+        attempts.popleft()
+    if len(attempts) >= 5:
+        retry = max(1, int(attempts[0]+901-now))
+        raise web.HTTPTooManyRequests(headers={"Retry-After":str(retry)},
+                                     text=f"Слишком много попыток. Повторите через {retry} сек.")
+    attempts.append(now)
+    try:
+        valid = await asyncio.to_thread(site_password.verify, password)
+    except OSError:
+        raise web.HTTPServiceUnavailable(text="Настройте пароль на сервере.")
+    if not valid:
+        raise web.HTTPUnauthorized(text="Неверный пароль.")
+    attempts.clear()
     token = secrets.token_urlsafe(32)
-    sessions[digest(token)] = (uid, time.time()+28800)
+    sessions[digest(token)] = time.time()+28800
     response = web.json_response({"ok":True})
     response.set_cookie(COOKIE, token, secure=True, httponly=True, samesite="Strict", max_age=28800, path="/")
     return response
@@ -154,7 +156,7 @@ async def cleanup(app):
 
 
 async def status(request):
-    return web.json_response({"ready":True})
+    return web.json_response({"ready":True,"login":"password","configured":site_password.FILE.is_file()})
 
 
 async def session(request):
