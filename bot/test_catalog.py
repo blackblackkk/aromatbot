@@ -15,6 +15,7 @@ class CatalogTest(unittest.IsolatedAsyncioTestCase):
             await db.init_db()
             async with TestClient(TestServer(api.application())) as client:
                 path="/api/admin/products"
+                client.session.headers["Origin"]="https://aromatno.shop"
                 self.assertEqual((await client.get("/api/admin/users")).status,401)
                 client.session.headers["X-Telegram"]="test"
                 await client.post("/api/activity")

@@ -9,6 +9,7 @@ import time
 import aiosqlite
 from aiohttp import web
 import site_password
+import site_orders
 from collections import deque
 import db
 
@@ -156,7 +157,7 @@ async def cleanup(app):
 
 
 async def status(request):
-    return web.json_response({"ready":True,"login":"password","configured":site_password.FILE.is_file()})
+    return web.json_response({"ready":True,"ordersConfigured":site_orders.configured(),"login":"password","configured":site_password.FILE.is_file()})
 
 
 async def session(request):
@@ -164,7 +165,14 @@ async def session(request):
     return web.json_response({"ok":True})
 
 
+async def order(request):
+    check_origin(request)
+    return await site_orders.checkout(request)
+
+
 def register(app):
+    app.on_startup.append(site_orders.init)
+    app.router.add_post("/api/site/order", order)
     app.on_startup.append(init)
     app.cleanup_ctx.append(cleanup)
     app.router.add_get("/api/site/status",status)
