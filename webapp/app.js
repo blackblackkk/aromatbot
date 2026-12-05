@@ -524,14 +524,16 @@
       <div class="options" role="radiogroup" aria-label="Способ доставки"></div>
       <label class="field" data-f="address"><span class="addr-label">Адрес</span><textarea name="address" rows="2" maxlength="400">${esc(saved.address || "")}</textarea></label>
       <label class="field"><span>Комментарий</span><textarea name="comment" rows="2" maxlength="500" placeholder="Удобное время, пожелания"></textarea></label>
+      <div data-promo><label class="field"><span>Промокод</span><input class="" name="promo" placeholder="Введите промокод" autocomplete="off" maxlength="32"></label><div data-promo-status role="status" style="font-size:14px;margin:6px 0"></div><div data-gift hidden><label class="field"><span>Пробник в подарок</span><input class="" name="sample" placeholder="Бренд или название аромата" maxlength="180" autocomplete="off"></label><div data-suggestions></div><small>Можно выбрать любой аромат. Если оставите поле пустым, менеджер уточнит ваш выбор.</small></div></div>
       <div class="totals"></div>`, `<button class="btn-gold submit"></button>`));
 
+    let promoted = false;
     const render = () => {
       const total = cartTotal();
       const m = methods.find((x) => x.code === st.method);
-      const dc = deliveryCost(m, total);
+      const dc = promoted ? 0 : deliveryCost(m, total);
       $(".options", el).innerHTML = methods.map((x) => {
-        const c = deliveryCost(x, total);
+        const c = promoted ? 0 : deliveryCost(x, total);
         return `<button class="option" role="radio" aria-checked="${x.code === st.method}" data-m="${x.code}">
           <span>${esc(x.title)}</span><small>${esc(x.note || "")}</small><b>${c ? money(c) : "Бесплатно"}</b></button>`;
       }).join("");
@@ -542,6 +544,7 @@
       $(".totals", el).innerHTML = `
         <div><span>Товары</span><span>${money(total)}</span></div>
         <div><span>Доставка</span><span>${dc ? money(dc) : "Бесплатно"}</span></div>
+        ${promoted ? "<div><span>Пробник в подарок</span><span>0 ₽</span></div>" : ""}
         <div class="grand"><span>Итого</span><span>${money(total + dc)}</span></div>
         ${!m.address && S.shop.pickup_address ? `<p style="color:var(--muted);font-size:13px;margin:4px 0 0">Самовывоз: ${esc(S.shop.pickup_address)}</p>` : ""}`;
       $(".submit", el).textContent = `Подтвердить заказ · ${money(total + dc)}`;
@@ -552,7 +555,8 @@
       if (e.target.closest(".submit")) submit();
     });
     el.addEventListener("input", (e) => { const f = e.target.closest(".field"); if (f) { f.classList.remove("error"); const er = $(".err", f); if (er) er.remove(); } });
-    render();
+    const gift = window.attachGift(el, S.items.map(p => ({label:(S.brands[p.brand]+" "+p.name).trim(),search:p.search})), norm,
+      active => { promoted = active; render(); });
 
     function fail(name, text) {
       const f = $(`[data-f="${name}"]`, el);
@@ -565,6 +569,7 @@
       const val = (n) => $(`[name="${n}"]`, el).value.trim();
       const m = methods.find((x) => x.code === st.method);
       let ok = true;
+      if (!gift.valid()) { toast("Проверьте промокод или очистите поле"); $('[name=promo]',el).focus(); return; }
       const name = val("name");
       let digits = val("phone").replace(/\D/g, "");
       if (digits.length === 11 && digits[0] === "8") digits = "7" + digits.slice(1);
@@ -581,17 +586,30 @@
         i: cartLines().map((l) => [l.id, l.vi, l.qty, l.price]),
         n: name, p: "+" + digits, d: m.code,
         a: m.address ? val("address") : "", c: val("comment"),
-        s: total + deliveryCost(m, total),
+        s: total + (gift.active() ? 0 : deliveryCost(m, total)),
+        ...(gift.active() ? {promo:"2027",sample:gift.sample()} : {}),
       };
       sendOrder(payload);
     }
   }
 
-  function sendOrder(payload) {
+  async function sendOrder(payload) {
     const data = JSON.stringify(payload);
     const canSend = inTelegram && !initUnsafe.query_id;
     if (canSend) {
-      if (data.length > 4000) { toast("Слишком большой заказ — разделите его на два"); return; }
+      if (payload.promo) {
+        const btn = document.querySelector(".screen.in:last-child .submit");
+        if (btn) btn.disabled = true;
+        try {
+          const r = await fetch(S.shop.admin_api + "/api/site/status", {cache:"no-store",signal:AbortSignal.timeout(10000)});
+          if (!r.ok || !(await r.json()).promo2027) throw Error();
+        } catch {
+          if (btn) btn.disabled = false;
+          tg.showAlert("Сейчас не удалось применить промокод. Корзина сохранена. Попробуйте позже или напишите менеджеру.");
+          return;
+        }
+      }
+      if (new TextEncoder().encode(data).length > 4000) { toast("Слишком большой заказ — разделите его на два"); return; }
       haptic("success");
       visit(true,true);
       S.cart = {}; save(CART_KEY, S.cart); save(PENDING_KEY, false);
@@ -624,7 +642,7 @@
     const btn = document.querySelector(".screen.in:last-child .submit");
     if (btn) { btn.disabled = true; btn.textContent = "Отправляем заказ…"; }
     try {
-      const r = await fetch(S.shop.order_api, {
+      const r = await fetch(payload.promo ? S.shop.admin_api + "/api/telegram/promo-order" : S.shop.order_api, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ initData: tg.initData, order: payload }),
