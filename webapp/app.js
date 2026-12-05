@@ -556,7 +556,7 @@
     });
     el.addEventListener("input", (e) => { const f = e.target.closest(".field"); if (f) { f.classList.remove("error"); const er = $(".err", f); if (er) er.remove(); } });
     const gift = window.attachGift(el, S.items.map(p => ({label:(S.brands[p.brand]+" "+p.name).trim(),search:p.search})), norm,
-      active => { promoted = active; render(); });
+      active => { promoted = active; render(); }, () => cartLines().map(l => l.title));
 
     function fail(name, text) {
       const f = $(`[data-f="${name}"]`, el);
@@ -569,7 +569,7 @@
       const val = (n) => $(`[name="${n}"]`, el).value.trim();
       const m = methods.find((x) => x.code === st.method);
       let ok = true;
-      if (!gift.valid()) { toast("Проверьте промокод или очистите поле"); $('[name=promo]',el).focus(); return; }
+      if (!gift.valid()) { toast(gift.error()); $('[name=promo]',el).focus(); return; }
       const name = val("name");
       let digits = val("phone").replace(/\D/g, "");
       if (digits.length === 11 && digits[0] === "8") digits = "7" + digits.slice(1);
