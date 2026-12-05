@@ -21,14 +21,14 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
         self.send = stack.enter_context(patch.object(site_orders.Bot, 'send_message', new_callable=AsyncMock))
         self.send.return_value = SimpleNamespace(message_id=55)
         await db.init_db()
-        await db.save(15, dict(brand='Brand', name='Rose', v=[['5 мл', 750]]))
+        await db.save(15, dict(brand='Brand', name='Rose', v=[['Парфюмерная вода, 50 мл', 750], ['5 мл пробник', 100]]))
         self.client = TestClient(TestServer(api.application()))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.client.session.headers['Origin'] = 'https://aromatno.shop'
         self.data = dict(requestId='a'*32, name='Тест', phone='+70000000000', city='СПб',
                          contact='Telegram', delivery='СДЭК', address='Пункт 1', comment='<тест>',
-                         items=[dict(id='15',variant='5 мл',qty=2,price=750,name='Fake')],total=1500)
+                         items=[dict(id='15',variant='Парфюмерная вода, 50 мл',qty=2,price=750,name='Fake')],total=1500)
 
     async def post(self):
         return await self.client.post('/api/site/order', json=self.data)
@@ -41,7 +41,7 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
         self.send.assert_awaited_once()
         chat,text = self.send.await_args.args
         self.assertEqual(chat,-100123)
-        for value in ['Brand Rose','5 мл','1500 ₽','+70000000000','Пункт 1','<тест>']:
+        for value in ['Brand Rose','50 мл','1500 ₽','+70000000000','Пункт 1','<тест>']:
             self.assertIn(value,text)
         self.assertNotIn('Fake',text)
         self.assertIsNone(self.send.await_args.kwargs['parse_mode'])
@@ -114,3 +114,30 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.send_message.await_args_list[0].args[0],-100123)
         self.assertIn('Доставка: бесплатно',bot.send_message.await_args_list[0].args[1])
         self.assertIn('Rose',bot.send_message.await_args_list[1].args[1])
+
+    async def test_sample_only_and_mixed(self):
+        bottle = self.data['items'][0]
+        self.data.update(promo='2027', items=[dict(id='15',variant='5 мл пробник',qty=20,price=100,fullBottle=True)],total=2000)
+        self.assertEqual((await self.post()).status,422)
+        self.send.assert_not_awaited()
+        self.data['items'].append(bottle)
+        self.data['total'] += 1500
+        self.assertEqual((await self.post()).status,200)
+        self.assertIn('Доставка 0 ₽',self.send.await_args.args[1])
+
+    async def test_mini_sample_only(self):
+        import main
+        from promotion import BottleRequired
+        shop=dict(delivery=[dict(code='post',title='Почта',cost=400,address=True)])
+        with patch.object(catalog,'shop',AsyncMock(return_value=shop)):
+            with self.assertRaises(BottleRequired):
+                await main.build_order(dict(i=[[15,1,20]],promo='2027'),SimpleNamespace(id=5,username=None))
+
+    def test_formats(self):
+        from promotion import full_bottle
+        for label in ['Духи, 30 мл','Парфюмерная вода, 50 мл','Туалетная вода 100 мл','Флакон']:
+            self.assertTrue(full_bottle(label),label)
+        for label in ['Распив 50 мл','Духи, 10 мл пробник','Одеколон, 100 мл тестер',
+                      'Духи, 20 мл (миниатюра)','Набор: духи 30 мл','Духи 50 мл (сменный флакон)',
+                      'Крем для тела, 100 мл','5 мл','Дорожный флакон','Духи, 5 мл','Духи, 30 мл (тревел-флакон)']:
+            self.assertFalse(full_bottle(label),label)

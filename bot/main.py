@@ -27,7 +27,7 @@ import config
 import db
 import reminders
 from api import start_api
-from promotion import gift_for
+from promotion import BottleRequired, gift_for
 from aiohttp import web
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 
@@ -133,7 +133,7 @@ async def build_order(payload: dict, user) -> tuple[dict, list[str]]:
         pid, vi, qty = int(row[0]), int(row[1]), max(1, min(50, int(row[2])))
         item = items.get(pid)
         variants = await catalog.variants(item) if item else []
-        if not item or vi >= len(variants):
+        if not item or not 0 <= vi < len(variants):
             notes.append("Часть товаров больше не продаётся — мы убрали их из заказа.")
             continue
         title, price = variants[vi][0], variants[vi][1]
@@ -143,7 +143,7 @@ async def build_order(payload: dict, user) -> tuple[dict, list[str]]:
     method = next((d for d in shop["delivery"] if d["code"] == payload.get("d")), shop["delivery"][0])
     items_total = sum(i["price"] * i["qty"] for i in lines)
     free = shop.get("free_delivery_from") or 0
-    gift = gift_for(payload)
+    gift = gift_for(payload, (line["variant"] for line in lines))
     dcost = 0 if gift or (free and items_total >= free) else method["cost"]
     if gift:
         notes.append(f"Промокод 2027 · Бесплатная доставка\n🎁 Пробник в подарок — {escape(gift)}")
@@ -197,6 +197,9 @@ async def web_app_order(message: Message, bot: Bot):
         if payload.get("t") != "order":
             raise ValueError("not an order")
         order, notes = await build_order(payload, message.from_user)
+    except BottleRequired as exc:
+        await message.answer(str(exc), reply_markup=menu())
+        return
     except ValueError:
         await message.answer("Корзина пуста или товары закончились. Откройте магазин и соберите заказ заново.", reply_markup=menu())
         return
@@ -292,9 +295,11 @@ async def promo_order(request, bot):
     user = signed.user
     try:
         payload = body["order"]
-        if payload.get("t") != "order" or not gift_for(payload):
+        if payload.get("t") != "order" or not payload.get("promo", "").strip():
             raise ValueError()
         order, notes = await build_order(payload, user)
+    except BottleRequired as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=422)
     except (KeyError, ValueError, TypeError, AttributeError, IndexError):
         raise web.HTTPBadRequest()
     if not await notify_managers(bot, order):

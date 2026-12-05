@@ -13,7 +13,7 @@ from aiohttp import web
 import catalog
 import config
 import db
-from promotion import gift_for
+from promotion import BottleRequired, gift_for
 
 log = logging.getLogger(__name__)
 lock = asyncio.Lock()
@@ -55,6 +55,7 @@ async def message(data, number):
         raise ValueError
     products = await catalog.items()
     lines = [f"🛍 Заказ с aromatno.shop №{number}", ""]
+    titles = []
     total = 0
     for row in rows:
         qty = row["qty"]
@@ -67,12 +68,16 @@ async def message(data, number):
         variant = next((v for v in variants if str(v[0]) == row["variant"]), None)
         if not variant or variant[1] != row["price"] or variant[1] <= 0:
             raise web.HTTPConflict(text="catalog")
+        titles.append(variant[0])
         price = variant[1]
         total += price * qty
         lines.append(f"{product['brand']} {product['name']} — {variant[0]}, {qty} × {price} ₽ = {price * qty} ₽")
     if total != data["total"]:
         raise web.HTTPConflict(text="catalog")
-    gift = gift_for(data)
+    try:
+        gift = gift_for(data, titles)
+    except BottleRequired as exc:
+        raise web.HTTPUnprocessableEntity(text=str(exc)) from None
     if gift:
         lines.extend(["", "Промокод 2027", "Доставка 0 ₽", f"🎁 Пробник в подарок — {gift} (0 ₽)", f"Итого {total} ₽"])
     else:
