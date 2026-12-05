@@ -157,7 +157,7 @@ async def cleanup(app):
 
 
 async def status(request):
-    return web.json_response({"ready":True,"ordersConfigured":site_orders.configured(),"login":"password","configured":site_password.FILE.is_file()})
+    return web.json_response({"ready":True,"promo2027":True,"ordersConfigured":site_orders.configured(),"login":"password","configured":site_password.FILE.is_file()})
 
 
 async def session(request):

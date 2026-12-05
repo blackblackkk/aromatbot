@@ -69,9 +69,11 @@ async def manage(request):
     await db.save(key,p)
     return web.json_response({"id":key})
 
-def application():
+def application(promo_handler=None):
     app = web.Application(middlewares=[cors])
     website.register(app)
+    if promo_handler is not None:
+        app.router.add_post("/api/telegram/promo-order", promo_handler)
     app.router.add_post("/api/visit",handle)
     app.router.add_get("/api/changes",handle)
     app.router.add_post("/api/activity",handle)
@@ -82,7 +84,7 @@ def application():
     app.router.add_delete(path+"/{id:[0-9]+}",handle)
     return app
 
-async def start_api():
-    runner = web.AppRunner(application())
+async def start_api(promo_handler=None):
+    runner = web.AppRunner(application(promo_handler))
     await runner.setup()
     await web.TCPSite(runner,"127.0.0.1",8080).start()

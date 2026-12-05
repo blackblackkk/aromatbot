@@ -13,6 +13,7 @@ from aiohttp import web
 import catalog
 import config
 import db
+from promotion import gift_for
 
 log = logging.getLogger(__name__)
 lock = asyncio.Lock()
@@ -71,7 +72,12 @@ async def message(data, number):
         lines.append(f"{product['brand']} {product['name']} — {variant[0]}, {qty} × {price} ₽ = {price * qty} ₽")
     if total != data["total"]:
         raise web.HTTPConflict(text="catalog")
-    lines.extend(["", f"Итого без доставки: {total} ₽", f"Покупатель: {name}",
+    gift = gift_for(data)
+    if gift:
+        lines.extend(["", "Промокод 2027", "Доставка 0 ₽", f"🎁 Пробник в подарок — {gift} (0 ₽)", f"Итого {total} ₽"])
+    else:
+        lines.extend(["", f"Итого без доставки: {total} ₽"])
+    lines.extend([f"Покупатель: {name}",
                   f"Телефон: {phone}", f"Связь: {contact}", f"Город: {city}", f"Доставка: {delivery}"])
     if address:
         lines.append("Адрес: " + address)

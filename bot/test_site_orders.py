@@ -62,3 +62,55 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
         self.client.session.headers['Origin']='https://example.org'
         self.assertEqual((await self.post()).status,403)
         self.send.assert_not_awaited()
+
+    async def test_promo(self):
+        self.data.update(promo='2027',sample='Another brand')
+        self.assertEqual((await self.post()).status,200)
+        text=self.send.await_args.args[1]
+        for value in ['2027','Доставка 0 ₽','Another brand','Итого 1500 ₽']:
+            self.assertIn(value,text)
+
+    async def test_unknown_promo(self):
+        self.data.update(promo='2026')
+        self.assertEqual((await self.post()).status,400)
+        self.send.assert_not_awaited()
+
+    async def test_mini(self):
+        import main
+        user=SimpleNamespace(id=5,username=None)
+        shop=dict(delivery=[dict(code='post',title='Почта',cost=400,address=True)],free_delivery_from=5000)
+        payload=dict(i=[[15,0,1]],d='post')
+        with patch.object(catalog,'shop',AsyncMock(return_value=shop)):
+            ordinary,_=await main.build_order(payload,user)
+            self.assertEqual(ordinary['total'],1150)
+            payload.update(promo='2027',sample='A & B')
+            order,notes=await main.build_order(payload,user)
+            self.assertEqual(order['total'],750)
+            self.assertEqual(order['delivery_cost'],0)
+            self.assertIn('A &amp; B',main.order_text(order,admin=True))
+            self.assertIn('2027',notes[0])
+            payload['sample']=''
+            self.assertEqual((await main.build_order(payload,user))[0]['gift'],'Уточнить у покупателя')
+            payload['promo']='wrong'
+            with self.assertRaises(ValueError):
+                await main.build_order(payload,user)
+
+    async def test_signed_menu_order(self):
+        import main, json, hmac, time
+        from urllib.parse import urlencode
+        fields=dict(auth_date=str(int(time.time())),query_id='test',user=json.dumps(dict(id=12,first_name='Test')))
+        secret=hmac.digest(b'WebAppData',config.BOT_TOKEN.encode(),'sha256')
+        fields['hash']=hmac.digest(secret,'\n'.join(f'{k}={v}' for k,v in sorted(fields.items())).encode(),'sha256').hex()
+        bot=AsyncMock()
+        async def handler(request):
+            return await main.promo_order(request,bot)
+        shop=dict(delivery=[dict(code='post',title='Почта',cost=400,address=True)])
+        path='/api/telegram/promo-order'
+        payload=dict(t='order',i=[[15,0,1]],d='post',promo='2027',sample='Rose')
+        with patch.object(catalog,'shop',AsyncMock(return_value=shop)),patch.object(main.reminders,'event',AsyncMock()):
+            async with TestClient(TestServer(api.application(handler))) as client:
+                self.assertEqual((await client.post(path,json=dict(initData='invalid',order=payload))).status,401)
+                self.assertEqual((await client.post(path,json=dict(initData=urlencode(fields),order=payload))).status,200)
+        self.assertEqual(bot.send_message.await_args_list[0].args[0],-100123)
+        self.assertIn('Доставка: бесплатно',bot.send_message.await_args_list[0].args[1])
+        self.assertIn('Rose',bot.send_message.await_args_list[1].args[1])

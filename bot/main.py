@@ -27,6 +27,9 @@ import config
 import db
 import reminders
 from api import start_api
+from promotion import gift_for
+from aiohttp import web
+from aiogram.utils.web_app import safe_parse_webapp_init_data
 
 log = logging.getLogger("aromatbot")
 router = Router()
@@ -140,7 +143,10 @@ async def build_order(payload: dict, user) -> tuple[dict, list[str]]:
     method = next((d for d in shop["delivery"] if d["code"] == payload.get("d")), shop["delivery"][0])
     items_total = sum(i["price"] * i["qty"] for i in lines)
     free = shop.get("free_delivery_from") or 0
-    dcost = 0 if free and items_total >= free else method["cost"]
+    gift = gift_for(payload)
+    dcost = 0 if gift or (free and items_total >= free) else method["cost"]
+    if gift:
+        notes.append(f"Промокод 2027 · Бесплатная доставка\n🎁 Пробник в подарок — {escape(gift)}")
     total = items_total + dcost
     if payload.get("s") and int(payload["s"]) != total:
         notes.append(f"Цены обновились — итоговая сумма {money(total)}.")
@@ -154,7 +160,7 @@ async def build_order(payload: dict, user) -> tuple[dict, list[str]]:
         "delivery": method["title"],
         "address": str(payload.get("a", ""))[:400] if method.get("address") else f"Самовывоз: {shop.get('pickup_address', '')}",
         "comment": str(payload.get("c", ""))[:500],
-        "items": lines, "items_total": items_total, "delivery_cost": dcost, "total": total,
+        "gift": gift, "items": lines, "items_total": items_total, "delivery_cost": dcost, "total": total,
     }
     return order, list(dict.fromkeys(notes))
 
@@ -162,6 +168,8 @@ async def build_order(payload: dict, user) -> tuple[dict, list[str]]:
 def order_text(o: dict, status: str = "new", admin: bool = False) -> str:
     rows = [f"<b>Заказ №{o['no']}</b> от {o['date']}", f"Статус: {STATUSES[status]}", ""]
     rows += [f"• {escape(i['product'])}\n   {escape(i['variant'])} — {money(i['price'])} × {i['qty']}" for i in o["items"]]
+    if o.get("gift"):
+        rows += ["", "<b>Промокод 2027</b>", f"🎁 Пробник в подарок — {escape(o['gift'])} (0 ₽)"]
     rows += ["", f"Товары: {money(o['items_total'])}",
              f"Доставка: {money(o['delivery_cost']) if o['delivery_cost'] else 'бесплатно'}",
              f"<b>Итого: {money(o['total'])}</b>", "",
@@ -196,23 +204,15 @@ async def web_app_order(message: Message, bot: Bot):
         log.exception("bad order payload")
         await message.answer("Не получилось принять заказ. Попробуйте ещё раз или напишите менеджеру.", reply_markup=menu())
         return
+    if not await notify_managers(bot, order):
+        await message.answer("Не удалось передать заказ менеджеру. Напишите менеджеру для оформления.", reply_markup=manager_button(await catalog.shop()) or menu())
+        return
     await reminders.event(message.from_user.id,"ordered")
     extra = ("\n\n" + "\n".join(notes)) if notes else ""
     shop = await catalog.shop()
     await message.answer(f"✅ <b>Заказ №{order['no']} оформлен</b>\n\n"
                          f"Менеджер свяжется с вами для уточнения деталей.{extra}",
                          reply_markup=manager_button(shop) or menu())
-    targets = [config.ORDERS_CHAT_ID] if config.ORDERS_CHAT_ID else config.ADMIN_IDS
-    if not targets:
-        log.error("Заказ %s некому отправить: задайте ADMIN_IDS", order["no"])
-    for chat_id in targets:
-        try:
-            await bot.send_message(chat_id, "🔔 <b>Новый заказ</b>\n\n" + order_text(order, admin=True),
-                                   reply_markup=admin_kb(order["user_id"], order["no"]))
-        except Exception as e:
-            log.error("не отправил заказ %s в %s: %s", order["no"], chat_id, e)
-
-
 # ---------- администратор ----------
 
 @router.message(Command("myid"))
@@ -266,6 +266,47 @@ async def fallback(message: Message):
     await message.answer(f"Каталог, корзина и оформление — в магазине. Нажмите «{BTN_SHOP}» внизу 👇", reply_markup=menu())
 
 
+async def notify_managers(bot, order):
+    targets = [config.ORDERS_CHAT_ID] if config.ORDERS_CHAT_ID else config.ADMIN_IDS
+    delivered = False
+    for chat in targets:
+        try:
+            await bot.send_message(chat, "🔔 <b>Новый заказ</b>\n\n" + order_text(order, admin=True),
+                                   reply_markup=admin_kb(order["user_id"], order["no"]))
+            delivered = True
+        except Exception as exc:
+            log.warning("Order notification failed (%s)", type(exc).__name__)
+    return delivered
+
+
+async def promo_order(request, bot):
+    # Menu and inline launches carry signed initData instead of web_app_data.
+    try:
+        body = await request.json()
+        signed = safe_parse_webapp_init_data(config.BOT_TOKEN, body["initData"])
+        age = datetime.now(timezone.utc).timestamp() - signed.auth_date.timestamp()
+        if not signed.user or not 0 <= age <= 86400:
+            raise ValueError()
+    except Exception:
+        raise web.HTTPUnauthorized()
+    user = signed.user
+    try:
+        payload = body["order"]
+        if payload.get("t") != "order" or not gift_for(payload):
+            raise ValueError()
+        order, notes = await build_order(payload, user)
+    except (KeyError, ValueError, TypeError, AttributeError, IndexError):
+        raise web.HTTPBadRequest()
+    if not await notify_managers(bot, order):
+        return web.json_response({"ok": False, "error": "Не удалось передать заказ менеджеру"}, status=502)
+    try:
+        await reminders.event(user.id, "ordered")
+        await bot.send_message(user.id, f"✅ Заказ №{order['no']} оформлен\n" + "\n".join(notes))
+    except Exception as exc:
+        log.warning("Promo confirmation failed (%s)", type(exc).__name__)
+    return web.json_response({"ok": True, "no": order["no"]})
+
+
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if not config.BOT_TOKEN:
@@ -290,7 +331,9 @@ async def main():
     me = await bot.get_me()
     log.info("Бот @%s запущен. Мини-приложение: %s", me.username, config.WEBAPP_URL)
     # start admin API in background
-    asyncio.create_task(start_api())
+    async def handle_promo(request):
+        return await promo_order(request, bot)
+    asyncio.create_task(start_api(handle_promo))
     worker = asyncio.create_task(reminders.run(bot))
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
 
