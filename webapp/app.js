@@ -36,6 +36,16 @@
   };
 
   function load(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch (e) { return fallback; } }
+  const hiddenBrands = new Set([
+    "marcantoinebarrois", "marcantoinebarois",
+    "etatlibredorange", "etatlibredeorange", "eldo",
+    "filipposorcinelli", "philipsorcinelli", "philippsorcinelli", "philippsarchineli",
+    "philippsarchinelli", "filipposarchineli",
+    "fueguia1833", "fueguia", "fueegia", "fueegia1833",
+  ]);
+  const brandKey = label => String(label || "").normalize("NFKD").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const brandHidden = label => hiddenBrands.has(brandKey(label));
+
   function allowedVolume(title) {
     const label = String(title || "").normalize("NFKC").trim();
     const volumes = [...label.matchAll(/(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:ml|мл)(?![\p{L}\p{N}_])/giu)].map(m=>m[1]);
@@ -63,10 +73,11 @@
         getJSON("data/catalog.json"), getJSON("data/shop.json"), getJSON("data/min3.json").catch(()=>({}))
       ]);
       const edits = await getJSON(shop.admin_api + "/api/changes");
-      cat.items = cat.items.filter(r => !(r[0] in edits) && min3[r[0]] !== null);
+      const excluded = new Set(cat.items.filter(r => brandHidden(cat.brands[r[2]])).map(r => r[0]));
+      cat.items = cat.items.filter(r => !excluded.has(r[0]) && !(r[0] in edits) && min3[r[0]] !== null);
       for (const r of cat.items) if (Number.isFinite(min3[r[0]]) && min3[r[0]] > 0) r[4] = min3[r[0]];
       for (const [id,p] of Object.entries(edits)) {
-        if (!p) continue;
+        if (!p || excluded.has(+id) || brandHidden(p.brand)) continue;
         const offered = p.v.filter(v => allowedVolume(v[0]));
         if (!offered.length) continue;
         let b = cat.brands.indexOf(p.brand);
