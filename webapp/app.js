@@ -36,6 +36,12 @@
   };
 
   function load(key, fallback) { try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch (e) { return fallback; } }
+  function allowedVolume(title) {
+    const label = String(title || "").normalize("NFKC").trim();
+    const volumes = [...label.matchAll(/(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:ml|мл)(?![\p{L}\p{N}_])/giu)].map(m=>m[1]);
+    return (/^\d+(?:[.,]\d+)?$/.test(label) ? [label] : volumes).every(v=>Number(v.replace(",", ".")) >= 3);
+  }
+
   function save(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* приватный режим */ }
     try { if (tg && tg.CloudStorage && tg.isVersionAtLeast("6.9")) tg.CloudStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* старый клиент */ }
@@ -53,14 +59,19 @@
       S.restore = restoreCloudCart();
     }
     try {
-      const [cat, shop] = await Promise.all([getJSON("data/catalog.json"), getJSON("data/shop.json")]);
+      const [cat, shop, min3] = await Promise.all([
+        getJSON("data/catalog.json"), getJSON("data/shop.json"), getJSON("data/min3.json").catch(()=>({}))
+      ]);
       const edits = await getJSON(shop.admin_api + "/api/changes");
-      cat.items = cat.items.filter(r => !(r[0] in edits));
+      cat.items = cat.items.filter(r => !(r[0] in edits) && min3[r[0]] !== null);
+      for (const r of cat.items) if (Number.isFinite(min3[r[0]]) && min3[r[0]] > 0) r[4] = min3[r[0]];
       for (const [id,p] of Object.entries(edits)) {
         if (!p) continue;
+        const offered = p.v.filter(v => allowedVolume(v[0]));
+        if (!offered.length) continue;
         let b = cat.brands.indexOf(p.brand);
         if (b < 0) b = cat.brands.push(p.brand)-1;
-        cat.items.unshift([+id,p.section,b,p.name,Math.min(...p.v.map(v=>v[1])),p.ph[0] || "",null]);
+        cat.items.unshift([+id,p.section,b,p.name,Math.min(...offered.map(v=>v[1])),p.ph[0] || "",null]);
       }
       S.edits = edits;
       S.brands = cat.brands;
@@ -77,6 +88,7 @@
       return;
     }
     await S.restore;
+    await refreshCartPrices();
     window.startAdmin(S,details,esc);
     for (const name of ["pointerdown","keydown","scroll"]) {
       document.addEventListener(name,()=>visit(),{passive:true,capture:true});
@@ -343,7 +355,11 @@
 
     const c = d.c || {};
     const facts = [c.type, c.for, c.year, c.country].filter(Boolean);
-    let chosen = 0;
+    let chosen = d.v.findIndex(v => allowedVolume(v[0]));
+    if (chosen < 0) {
+      moreUnavailable(el);
+      return;
+    }
     let qty = 1;
     const more = $(".p-more", el);
     more.innerHTML = `
@@ -351,8 +367,9 @@
       <h2 class="h2">Объём</h2>
       <div class="volumes" role="radiogroup" aria-label="Объём">
         ${d.v.map(([title, price, old], i) => {
+          if (!allowedVolume(title)) return "";
           const [main, sub] = splitTitle(title);
-          return `<button class="vol" role="radio" aria-checked="${i === 0}" data-vi="${i}">
+          return `<button class="vol" role="radio" aria-checked="${i === chosen}" data-vi="${i}">
             ${gauge(title)}
             <span class="vol-title">${esc(main)}${sub ? `<small>${esc(sub)}</small>` : ""}</span>
             <span class="vol-price">${old ? `<s>${money(old)}</s>` : ""}${money(price)}</span>
@@ -394,6 +411,11 @@
       refresh();
     });
     refresh();
+  }
+
+  function moreUnavailable(el) {
+    $(".p-more", el).innerHTML = "<p>Нет доступных объёмов.</p>";
+    $(".btn-gold", el).disabled = true;
   }
 
   // ---------- корзина ----------
@@ -440,14 +462,23 @@
   // актуализируем цены корзины по свежему каталогу
   async function refreshCartPrices() {
     let changed = false;
-    for (const l of cartLines()) {
+    const updated = {};
+    for (const [key, l] of Object.entries(S.cart)) {
+      const item = S.byId.get(l.id);
+      if (!item || !allowedVolume(l.title)) { changed = true; continue; }
       try {
-        const d = await details(l.item);
-        const v = d && d.v[l.vi];
-        if (!v || v[0] !== l.title) { delete S.cart[l.key]; changed = true; } else if (v[1] !== l.price) { S.cart[l.key].price = v[1]; changed = true; }
-      } catch (e) { /* оставим как есть */ }
+        const d = await details(item);
+        // Keep the exact choice when deleting older volumes shifts its position.
+        const vi = d?.v?.findIndex(v => v[0] === l.title && v[1] === l.price) ?? -1;
+        const matching = vi >= 0 ? vi : d?.v?.findIndex(v => v[0] === l.title) ?? -1;
+        if (matching < 0) { changed = true; continue; }
+        const price = d.v[matching][1], newKey = `${l.id}:${matching}`;
+        const qty = Math.min(50, (updated[newKey]?.qty || 0) + l.qty);
+        updated[newKey] = {...l, vi: matching, price, qty};
+        if (newKey !== key || price !== l.price || qty !== l.qty) changed = true;
+      } catch (e) { updated[key] = l; }
     }
-    if (changed) { save(CART_KEY, S.cart); updateCartUI(); }
+    if (changed) { S.cart = updated; save(CART_KEY, S.cart); updateCartUI(); }
     return changed;
   }
 
@@ -507,7 +538,7 @@
       }
     });
     render();
-    refreshCartPrices().then((changed) => { if (changed) { render(); toast("Цены в корзине обновлены"); } });
+    refreshCartPrices().then((changed) => { if (changed) { render(); toast("Корзина обновлена. Проверьте объёмы и цены."); } });
     el.addEventListener("screen:show", render);
   }
 
@@ -583,7 +614,7 @@
       const total = cartTotal();
       const payload = {
         t: "order",
-        i: cartLines().map((l) => [l.id, l.vi, l.qty, l.price]),
+        i: cartLines().map((l) => [l.id, l.vi, l.qty, l.price, l.title]),
         n: name, p: "+" + digits, d: m.code,
         a: m.address ? val("address") : "", c: val("comment"),
         s: total + (gift.active() ? 0 : deliveryCost(m, total)),
