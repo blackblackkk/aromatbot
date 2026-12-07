@@ -204,6 +204,57 @@
     }, { rootMargin: "600px" }).observe($("#sentinel"));
   }
 
+  const supplierAsset = "https://blackblackkk.github.io/aromatbot/supplier-search/search.js?v=1";
+  let supplierModule;
+  function getSupplier() {
+    return supplierModule ||= import(supplierAsset).catch(error=>{supplierModule=undefined;throw error;});
+  }
+
+  let supplierTicket=0, supplierLimit=24;
+  async function renderSupplier() {
+    const ticket=++supplierTicket, query=S.query, target=$("#supplier-results");
+    target.hidden=true; target.replaceChildren();
+    if (norm(query).replace(/ /g,"").length<2) return;
+    try {
+      const supplier=await getSupplier();
+      if (ticket!==supplierTicket || query!==S.query) return;
+      const {rows,more}=await supplier.search(query,supplierLimit);
+      if (ticket!==supplierTicket || query!==S.query || !rows.length) return;
+      target.appendChild(h('<h2 class="h2">Из каталога поставщика</h2>'));
+      const deck=h('<div class="grid"></div>');
+      for (const row of rows) {
+        const card=h(`<button type="button" class="card">
+          <div class="pedestal"><img alt="" loading="lazy" src="${supplier.placeholder}"></div>
+          <div class="card-brand">${esc(row.brand)}</div>
+          <div class="card-name">${esc(row.name)}${row.concentration?" · "+esc(row.concentration):""}</div>
+          <div class="card-price">Цена и наличие уточняются</div></button>`);
+        fadeIn(card.querySelector("img"));
+        card.addEventListener("click",()=>showSupplier(row,supplier));
+        deck.appendChild(card);
+      }
+      target.appendChild(deck);
+      if (more) {
+        const button=h('<button type="button" class="link-btn">Показать ещё из каталога поставщика</button>');
+        button.addEventListener("click",()=>{supplierLimit+=24;renderSupplier();});
+        target.appendChild(button);
+      }
+      target.hidden=false;
+      $("#empty").hidden=true;
+      if (!S.list.length) $("#resultNote").textContent="Найдены ароматы в каталоге поставщика";
+    } catch { /* Optional discovery never blocks ordinary catalog search. */ }
+  }
+
+  function showSupplier(row,supplier) {
+    const title=row.brand+" "+row.name;
+    const el=push(screen(title,`<div class="gallery"><div class="gallery-item">
+      <img alt="" src="${supplier.placeholder}"></div></div>
+      <p class="p-brand">${esc(row.brand)}</p><h1 class="p-name">${esc(row.name)}</h1>
+      <p>${esc(row.concentration)}</p><div class="p-more">
+      <h2 class="h2">Варианты</h2><ul>${row.variants.map(v=>"<li>"+esc(supplier.volumeLabel(v))+"</li>").join("")}</ul>
+      <p>Цена и наличие уточняются</p></div>`));
+    fadeIn($("img",el));
+  }
+
   function applyFilters() {
     const q = norm(S.query);
     let list;
@@ -227,6 +278,7 @@
       ? `Нашлось ${list.length} ${plural(list.length, "аромат", "аромата", "ароматов")}`
       : `${list.length.toLocaleString("ru-RU")} ${plural(list.length, "аромат", "аромата", "ароматов")}`;
     renderMore();
+    supplierLimit=24; renderSupplier();
     window.scrollTo({ top: 0 });
   }
 
