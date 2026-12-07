@@ -20,6 +20,9 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "bot"))
+from catalog_rules import allows_volume
+
 OUT = ROOT / "webapp" / "data"
 CHUNK = 250
 IMG_PREFIX = "https://cdn.aroma-butik.ru/images/categories/goods_new/"
@@ -61,6 +64,7 @@ def main(path: Path) -> None:
                 variants[r["Ссылка"]].append((str(r["Вариант"]).strip(), to_int(r["Цена, ₽"]), to_int(r.get("Старая цена, ₽"))))
 
     brands, brand_idx, items, details, used_ids, seen = [], {}, [], defaultdict(dict), set(), set()
+    source_index = 0
     for r in rows(catalog_ws):
         url = str(r.get("Ссылка") or "").strip()
         name = str(r.get("Название") or "").strip()
@@ -75,16 +79,24 @@ def main(path: Path) -> None:
         if not vs:
             continue
 
+        pid = zlib.crc32(url.encode()) % 10_000_000  # стабильный ID: корзины переживают обновление каталога
+        while pid in used_ids:
+            pid = (pid + 1) % 10_000_000
+        used_ids.add(pid)
+
+        # Reserve the original product IDs and shard positions even for removed cards.
+        chunk = source_index // CHUNK
+        source_index += 1
+        vs = [v for v in vs if allows_volume(v[0])]
+        if not vs:
+            continue
+
         brand = str(r.get("Бренд") or "Без бренда").strip()
         if brand not in brand_idx:
             brand_idx[brand] = len(brands)
             brands.append(brand)
         short = name[len(brand):].strip() if name.lower().startswith(brand.lower() + " ") else name
 
-        pid = zlib.crc32(url.encode()) % 10_000_000  # стабильный ID: корзины переживают обновление каталога
-        while pid in used_ids:
-            pid = (pid + 1) % 10_000_000
-        used_ids.add(pid)
 
         photos = []
         for k in sorted(k for k in r if k.startswith("Фото")):
@@ -92,7 +104,6 @@ def main(path: Path) -> None:
             if u:
                 photos.append(u[len(IMG_PREFIX):] if u.startswith(IMG_PREFIX) else u)
         section = 1 if str(r.get("Раздел") or "").strip().lower().startswith("муж") else 0
-        chunk = len(items) // CHUNK
         min_price = price(vs[0][1])
         items.append([pid, section, brand_idx[brand], short, min_price, photos[0] if photos else "", chunk])
 

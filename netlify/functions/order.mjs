@@ -53,18 +53,25 @@ export async function buildOrder(payload, user) {
   const lines = [];
   const notes = [];
   for (const row of (payload.i || []).slice(0, 50)) {
-    const [pid, vi] = [Number(row[0]), Number(row[1])];
+    const pid = Number(row[0]);
     const qty = Math.max(1, Math.min(50, Number(row[2]) || 1));
+    const selected = row[4];
+    const label = typeof selected === "string" ? selected.normalize("NFKC").trim() : "";
+    const volumes = label.matchAll(/(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:ml|мл)(?![\p{L}\p{N}_])/giu);
+    const amounts = /^\d+(?:[.,]\d+)?$/.test(label) ? [label] : [...volumes].map(m => m[1]);
+    if (!label || amounts.some(s => Number(s.replace(",", ".")) < 3)) throw new Error("stale-cart");
+    const findVariant = variants => variants?.find(v => v?.[0] === selected && v[1] === row[3]);
     if (pid in edits) {
-      const p = edits[pid], v = p?.v[vi];
-      if (!v) notes.push("Позиция больше недоступна");
-      else lines.push({product:p.brand+" "+p.name,variant:v[0],price:v[1],qty});
+      const p = edits[pid], v = findVariant(p?.v);
+      if (!v) throw new Error("stale-cart");
+      lines.push({product:p.brand+" "+p.name,variant:v[0],price:v[1],qty});
       continue;
     }
     const r = byId.get(pid);
     const variants = r ? ((await getJSON(`data/p/${r[6]}.json`))[String(pid)] || {}).v || [] : [];
-    if (!r || !variants[vi]) { notes.push("Часть товаров больше не продаётся — мы убрали их из заказа."); continue; }
-    lines.push({ product: `${cat.brands[r[2]]} ${r[3]}`, variant: variants[vi][0], price: variants[vi][1], qty });
+    const v = findVariant(variants);
+    if (!v) throw new Error("stale-cart");
+    lines.push({ product: `${cat.brands[r[2]]} ${r[3]}`, variant: v[0], price: v[1], qty });
   }
   if (!lines.length) throw new Error("empty");
   const method = shop.delivery.find((d) => d.code === payload.d) || shop.delivery[0];
@@ -126,7 +133,7 @@ export default async (req) => {
 
   let built;
   try { built = await buildOrder(body.order || {}, user); } catch (e) {
-    return json(400, { ok: false, error: e.message === "empty" ? "Товары из корзины закончились" : "Каталог недоступен" });
+    return json(400, { ok: false, error: e.message === "stale-cart" ? "Корзина устарела. Откройте магазин заново и проверьте товары перед оформлением." : e.message === "empty" ? "Товары из корзины закончились" : "Каталог недоступен" });
   }
   const { order, notes, manager } = built;
   const kb = (no) => ({ inline_keyboard: [
