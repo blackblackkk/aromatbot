@@ -23,6 +23,7 @@ from aiogram.types import (BotCommand, CallbackQuery, ChatMemberUpdated, FSInput
                            KeyboardButton, Message, ReplyKeyboardMarkup, WebAppInfo)
 
 import catalog
+from catalog_rules import StaleCart, select_variant
 import config
 import db
 from api import start_api
@@ -97,13 +98,12 @@ async def build_order(payload: dict, user) -> tuple[dict, list[str]]:
     shop, items = await catalog.shop(), await catalog.items()
     notes, lines = [], []
     for row in payload.get("i", [])[:50]:
-        pid, vi, qty = int(row[0]), int(row[1]), max(1, min(50, int(row[2])))
+        pid, qty = int(row[0]), max(1, min(50, int(row[2])))
         item = items.get(pid)
-        variants = await catalog.variants(item) if item else []
-        if not item or vi >= len(variants):
-            notes.append("Часть товаров больше не продаётся — мы убрали их из заказа.")
-            continue
-        title, price = variants[vi][0], variants[vi][1]
+        if not item:
+            raise StaleCart()
+        variants = await catalog.variants(item)
+        title, price = select_variant(variants, row)[:2]
         lines.append({"product": f"{item['brand']} {item['name']}", "variant": title, "price": price, "qty": qty})
     if not lines:
         raise ValueError("empty")
@@ -159,6 +159,9 @@ async def web_app_order(message: Message, bot: Bot):
         if payload.get("t") != "order":
             raise ValueError("not an order")
         order, notes = await build_order(payload, message.from_user)
+    except StaleCart as exc:
+        await message.answer(str(exc), reply_markup=menu())
+        return
     except ValueError:
         await message.answer("Корзина пуста или товары закончились. Откройте магазин и соберите заказ заново.", reply_markup=menu())
         return

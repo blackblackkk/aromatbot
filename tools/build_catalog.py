@@ -7,7 +7,6 @@
 webapp/data/p/N.json (объёмы, фото, описания) и webapp/data/shop.json (настройки магазина).
 Наценка и округление цен берутся из shop.json, поэтому приложение и бот видят одни и те же цены.
 """
-import hashlib
 import json
 import math
 import re
@@ -47,8 +46,6 @@ def rows(ws):
 
 def main(path: Path) -> None:
     shop = json.loads((ROOT / "shop.json").read_text(encoding="utf-8"))
-    pinned_order = json.loads((ROOT / "catalog" / "phase-1-variant-order.json").read_text())
-    min3 = {}
     markup, step = shop.get("price_markup_percent", 0), max(int(shop.get("price_round", 1)), 1)
 
     def price(p):
@@ -67,6 +64,7 @@ def main(path: Path) -> None:
                 variants[r["Ссылка"]].append((str(r["Вариант"]).strip(), to_int(r["Цена, ₽"]), to_int(r.get("Старая цена, ₽"))))
 
     brands, brand_idx, items, details, used_ids, seen = [], {}, [], defaultdict(dict), set(), set()
+    source_index = 0
     for r in rows(catalog_ws):
         url = str(r.get("Ссылка") or "").strip()
         name = str(r.get("Название") or "").strip()
@@ -81,16 +79,24 @@ def main(path: Path) -> None:
         if not vs:
             continue
 
+        pid = zlib.crc32(url.encode()) % 10_000_000  # стабильный ID: корзины переживают обновление каталога
+        while pid in used_ids:
+            pid = (pid + 1) % 10_000_000
+        used_ids.add(pid)
+
+        # Reserve the original product IDs and shard positions even for removed cards.
+        chunk = source_index // CHUNK
+        source_index += 1
+        vs = [v for v in vs if allows_volume(v[0])]
+        if not vs:
+            continue
+
         brand = str(r.get("Бренд") or "Без бренда").strip()
         if brand not in brand_idx:
             brand_idx[brand] = len(brands)
             brands.append(brand)
         short = name[len(brand):].strip() if name.lower().startswith(brand.lower() + " ") else name
 
-        pid = zlib.crc32(url.encode()) % 10_000_000  # стабильный ID: корзины переживают обновление каталога
-        while pid in used_ids:
-            pid = (pid + 1) % 10_000_000
-        used_ids.add(pid)
 
         photos = []
         for k in sorted(k for k in r if k.startswith("Фото")):
@@ -98,23 +104,10 @@ def main(path: Path) -> None:
             if u:
                 photos.append(u[len(IMG_PREFIX):] if u.startswith(IMG_PREFIX) else u)
         section = 1 if str(r.get("Раздел") or "").strip().lower().startswith("муж") else 0
-        chunk = len(items) // CHUNK
         min_price = price(vs[0][1])
         items.append([pid, section, brand_idx[brand], short, min_price, photos[0] if photos else "", chunk])
 
-        # Legacy checkout resolves positional indices. Pin the deployed ordering of
-        # price ties until both order endpoints have switched to variant names.
-        options = sorted(([t, price(p), price(o) if o and o > p else None] for t, p, o in vs),
-                         key=lambda v: (v[1], v[0], v[2] is not None, v[2] or 0))
-        order = pinned_order.get(str(pid))
-        if order:
-            if sorted(order) != list(range(len(options))):
-                raise ValueError(f"Variant layout changed before safe checkout rollout: {pid}")
-            options = [options[index] for index in order]
-        allowed = [p for title, p, _ in options if allows_volume(title)]
-        if len(allowed) != len(options):
-            min3[str(pid)] = min(allowed) if allowed else None
-        info = {"v": options, "ph": photos}
+        info = {"v": [[t, price(p), price(o) if o and o > p else None] for t, p, o in vs], "ph": photos}
         chars = {key: str(r[col]).strip() for col, key in CHAR_COLUMNS.items() if r.get(col) not in (None, "")}
         if chars:
             info["c"] = chars
@@ -123,19 +116,11 @@ def main(path: Path) -> None:
             info["d"] = desc
         details[chunk][str(pid)] = info
 
-    # Do not let a changed source, runtime or accidental variant reorder reach
-    # index-only checkout while this short compatibility rollout is in place.
-    snapshot = [{"brands": brands, "items": items}, {str(k): v for k, v in details.items()}]
-    canonical = json.dumps(snapshot, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if hashlib.sha256(canonical).hexdigest() != "f8bfad9ed4785458408cdcdebdf368fcb3c377bcd92d1cb2a5819c28cd3cb0d5":
-        raise ValueError("The live catalog layout changed. Complete the name-based checkout rollout first.")
-
     if OUT.exists():
         shutil.rmtree(OUT)
     (OUT / "p").mkdir(parents=True)
     dump = dict(ensure_ascii=False, separators=(",", ":"))
     (OUT / "catalog.json").write_text(json.dumps({"brands": brands, "items": items}, **dump), encoding="utf-8")
-    (OUT / "min3.json").write_text(json.dumps(min3, **dump), encoding="utf-8")
     for chunk, data in details.items():
         (OUT / "p" / f"{chunk}.json").write_text(json.dumps(data, **dump), encoding="utf-8")
     public_shop = {k: v for k, v in shop.items() if k not in ("price_markup_percent", "price_round")}
