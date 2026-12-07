@@ -77,6 +77,7 @@
       return;
     }
     await S.restore;
+    await refreshCartPrices();
     window.startAdmin(S,details,esc);
     for (const name of ["pointerdown","keydown","scroll"]) {
       document.addEventListener(name,()=>visit(),{passive:true,capture:true});
@@ -440,14 +441,23 @@
   // актуализируем цены корзины по свежему каталогу
   async function refreshCartPrices() {
     let changed = false;
-    for (const l of cartLines()) {
+    const updated = {};
+    for (const [key, l] of Object.entries(S.cart)) {
+      const item = S.byId.get(l.id);
+      if (!item) { changed = true; continue; }
       try {
-        const d = await details(l.item);
-        const v = d && d.v[l.vi];
-        if (!v || v[0] !== l.title) { delete S.cart[l.key]; changed = true; } else if (v[1] !== l.price) { S.cart[l.key].price = v[1]; changed = true; }
-      } catch (e) { /* оставим как есть */ }
+        const d = await details(item);
+        // Keep the exact choice when deleting older volumes shifts its position.
+        const vi = d?.v?.findIndex(v => v[0] === l.title && v[1] === l.price) ?? -1;
+        const matching = vi >= 0 ? vi : d?.v?.findIndex(v => v[0] === l.title) ?? -1;
+        if (matching < 0) { changed = true; continue; }
+        const price = d.v[matching][1], newKey = `${l.id}:${matching}`;
+        const qty = Math.min(50, (updated[newKey]?.qty || 0) + l.qty);
+        updated[newKey] = {...l, vi: matching, price, qty};
+        if (newKey !== key || price !== l.price || qty !== l.qty) changed = true;
+      } catch (e) { updated[key] = l; }
     }
-    if (changed) { save(CART_KEY, S.cart); updateCartUI(); }
+    if (changed) { S.cart = updated; save(CART_KEY, S.cart); updateCartUI(); }
     return changed;
   }
 
@@ -507,7 +517,7 @@
       }
     });
     render();
-    refreshCartPrices().then((changed) => { if (changed) { render(); toast("Цены в корзине обновлены"); } });
+    refreshCartPrices().then((changed) => { if (changed) { render(); toast("Корзина обновлена. Проверьте объёмы и цены."); } });
     el.addEventListener("screen:show", render);
   }
 
@@ -583,7 +593,7 @@
       const total = cartTotal();
       const payload = {
         t: "order",
-        i: cartLines().map((l) => [l.id, l.vi, l.qty, l.price]),
+        i: cartLines().map((l) => [l.id, l.vi, l.qty, l.price, l.title]),
         n: name, p: "+" + digits, d: m.code,
         a: m.address ? val("address") : "", c: val("comment"),
         s: total + (gift.active() ? 0 : deliveryCost(m, total)),
