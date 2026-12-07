@@ -4,6 +4,7 @@ import aiosqlite
 import json
 from pathlib import Path
 from datetime import datetime
+from catalog_rules import allows_volume
 
 DB_PATH = Path(os.getenv("DB_PATH", Path(__file__).resolve().parent / "admin.db"))
 
@@ -131,6 +132,11 @@ async def changes():
         async with conn.execute("SELECT id,data FROM edits") as rows:
             async for key, data in rows:
                 result[key] = json.loads(data)
+    # Do not let an older override reintroduce a sub-minimum option.
+    for key, p in result.items():
+        if p:
+            variants = [v for v in p.get("v", []) if allows_volume(v[0])]
+            result[key] = {**p, "v": variants} if variants else None
     return result
 
 async def save(key, data):

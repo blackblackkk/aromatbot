@@ -6,6 +6,7 @@ from aiohttp import web
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 import config
 import db
+from catalog_rules import allows_volume
 
 @web.middleware
 async def cors(request, handler):
@@ -64,6 +65,8 @@ async def manage(request):
                     and isinstance(p["ph"],list) and all(isinstance(f,str) and not any(ch in f for ch in '"<>') and (": " not in f and (":" not in f or f.startswith("https://"))) for f in p["ph"])
                     and p["v"] and all(v[0].strip() and type(v[1]) is int and v[1]>0 for v in p["v"])):
                 raise ValueError()
+            if any(not allows_volume(v[0]) for v in p["v"]):
+                raise web.HTTPBadRequest(text="Минимальный объём — 3 мл")
         except (ValueError,KeyError,TypeError,IndexError,AttributeError):
             raise web.HTTPBadRequest(text="Проверьте название, фото, объёмы и цены")
     await db.save(key,p)
