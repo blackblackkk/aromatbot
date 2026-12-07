@@ -79,7 +79,7 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
         import main
         user=SimpleNamespace(id=5,username=None)
         shop=dict(delivery=[dict(code='post',title='Почта',cost=400,address=True)],free_delivery_from=5000)
-        payload=dict(i=[[15,0,1]],d='post')
+        payload=dict(i=[[15,0,1,750,"Парфюмерная вода, 50 мл"]],d='post')
         with patch.object(catalog,'shop',AsyncMock(return_value=shop)):
             ordinary,_=await main.build_order(payload,user)
             self.assertEqual(ordinary['total'],1150)
@@ -106,10 +106,15 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
             return await main.promo_order(request,bot)
         shop=dict(delivery=[dict(code='post',title='Почта',cost=400,address=True)])
         path='/api/telegram/promo-order'
-        payload=dict(t='order',i=[[15,0,1]],d='post',promo='2027',sample='Rose')
+        payload=dict(t='order',i=[[15,0,1,750,"Парфюмерная вода, 50 мл"]],d='post',promo='2027',sample='Rose')
         with patch.object(catalog,'shop',AsyncMock(return_value=shop)),patch.object(main.reminders,'event',AsyncMock()):
             async with TestClient(TestServer(api.application(handler))) as client:
                 self.assertEqual((await client.post(path,json=dict(initData='invalid',order=payload))).status,401)
+                old = dict(payload, i=[[15,0,1,750]])
+                rejected = await client.post(path,json=dict(initData=urlencode(fields),order=old))
+                self.assertEqual(rejected.status,409)
+                self.assertIn('Корзина устарела', (await rejected.json())["error"])
+                bot.send_message.assert_not_awaited()
                 self.assertEqual((await client.post(path,json=dict(initData=urlencode(fields),order=payload))).status,200)
         self.assertEqual(bot.send_message.await_args_list[0].args[0],-100123)
         self.assertIn('Доставка: бесплатно',bot.send_message.await_args_list[0].args[1])
@@ -131,7 +136,34 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
         shop=dict(delivery=[dict(code='post',title='Почта',cost=400,address=True)])
         with patch.object(catalog,'shop',AsyncMock(return_value=shop)):
             with self.assertRaises(BottleRequired):
-                await main.build_order(dict(i=[[15,1,20]],promo='2027'),SimpleNamespace(id=5,username=None))
+                await main.build_order(dict(i=[[15,1,20,100,"5 мл пробник"]],promo='2027'),SimpleNamespace(id=5,username=None))
+
+    async def test_old_volume_orders_and_overrides(self):
+        import main
+        from catalog_rules import StaleCart
+        shop=dict(delivery=[dict(code='post',title='Почта',cost=400,address=True)])
+        await db.save(15,dict(brand='Brand',name='Rose',v=[['2 мл',100],['3 мл',100],['Парфюмерная вода, 50 мл',750]]))
+        await db.save(16,dict(brand='Brand',name='Sample',v=[['1,5 мл',100]]))
+        changes=await (await self.client.get('/api/changes')).json()
+        self.assertEqual(changes['15']['v'],[['3 мл',100],['Парфюмерная вода, 50 мл',750]])
+        self.assertIsNone(changes['16'])
+        self.data.update(items=[dict(id='15',variant='2 мл',qty=1,price=100)],total=100)
+        self.assertEqual((await self.post()).status,409)
+        self.send.assert_not_awaited()
+        user=SimpleNamespace(id=5,username=None)
+        with patch.object(catalog,'shop',AsyncMock(return_value=shop)):
+            with self.assertRaises(StaleCart):
+                await main.build_order(dict(i=[[15,0,1,100,'2 мл']]),user)
+            # Old positional index of 3 ml is now occupied by 50 ml.
+            order,_=await main.build_order(dict(i=[[15,1,1,100,'3 мл']]),user)
+            self.assertEqual(order['items'][0]['variant'],'3 мл')
+        with patch.object(api.website, 'admin', lambda request: None):
+            data=dict(brand='Brand',name='Test',section=0,ph=[],d='',v=[['2',100]],c={})
+            rejected=await self.client.post('/api/admin/products',json=data)
+            self.assertEqual(rejected.status,400)
+            self.assertIn('3 мл',await rejected.text())
+            data['v']=[['3 мл',100]]
+            self.assertEqual((await self.client.post('/api/admin/products',json=data)).status,200)
 
     def test_formats(self):
         from promotion import full_bottle

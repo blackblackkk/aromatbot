@@ -8,6 +8,7 @@ import time
 import aiohttp
 
 import config
+from catalog_rules import allows_volume
 
 TTL = 600  # секунд держим данные в памяти
 _cache: dict[str, tuple[float, object]] = {}
@@ -42,6 +43,9 @@ async def items():
 
 async def variants(item):
     if "v" in item:
-        return item["v"]
-    chunk = await _get(f"data/p/{item['chunk']}.json")
-    return chunk.get(str(item["id"]), {}).get("v", [])
+        variants = item["v"]
+    else:
+        chunk = await _get(f"data/p/{item['chunk']}.json")
+        variants = chunk.get(str(item["id"]), {}).get("v", [])
+    # Enforce checkout policy even when the previous Pages catalogue is cached.
+    return [v for v in variants if v and allows_volume(v[0])]

@@ -9,8 +9,10 @@ _VOLUME = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:ml|мл)\b", re.I)
 def allows_volume(title):
     """Retain unspecified volumes, but exclude any explicitly sub-minimum volume."""
     text = unicodedata.normalize("NFKC", str(title))
-    return all(float(match.replace(",", ".")) >= MIN_VOLUME_ML
-               for match in _VOLUME.findall(text))
+    amounts = _VOLUME.findall(text)
+    if re.fullmatch(r"\d+(?:[.,]\d+)?", text.strip()):
+        amounts = [text.strip()]
+    return all(float(match.replace(",", ".")) >= MIN_VOLUME_ML for match in amounts)
 
 
 def select_variant(variants, row):
