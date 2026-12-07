@@ -7,6 +7,7 @@
 webapp/data/p/N.json (объёмы, фото, описания) и webapp/data/shop.json (настройки магазина).
 Наценка и округление цен берутся из shop.json, поэтому приложение и бот видят одни и те же цены.
 """
+import gzip
 import hashlib
 import json
 import math
@@ -129,6 +130,38 @@ def main(path: Path) -> None:
     canonical = json.dumps(snapshot, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if hashlib.sha256(canonical).hexdigest() != "f8bfad9ed4785458408cdcdebdf368fcb3c377bcd92d1cb2a5819c28cd3cb0d5":
         raise ValueError("The live catalog layout changed. Complete the name-based checkout rollout first.")
+
+    # Retail price updates run after the baseline layout check. Do not sort
+    # these lists again: existing Mini App carts still refer to exact indices.
+    with gzip.open(ROOT / "catalog" / "retail-price-updates.json.gz", "rt", encoding="utf-8") as file:
+        price_updates = json.load(file)
+    applied = 0
+    changed_products = set()
+    for row in items:
+        key, chunk = str(row[0]), row[6]
+        if key not in price_updates:
+            continue
+        options = details[chunk][key]["v"]
+        targets = {title: (old, new) for title, old, new in price_updates[key]}
+        if not targets or len(targets) != len(price_updates[key]):
+            raise ValueError(f"Duplicate or empty retail price update: {key}")
+        for title, (old, new) in targets.items():
+            hits = [v for v in options if v[0] == title]
+            if (len(hits) != 1 or not allows_volume(title) or type(old) is not int or
+                type(new) is not int or hits[0][1] != old or not 0 < old < new):
+                raise ValueError(f"Invalid or stale retail price update: {key} {title}")
+            hits[0][1] = new
+            if hits[0][2] is not None and hits[0][2] <= new:
+                hits[0][2] = None  # no crossed-out price below the actual price
+            applied += 1
+        row[4] = min(v[1] for v in options)
+        allowed = [v[1] for v in options if allows_volume(v[0])]
+        if len(allowed) != len(options):
+            min3[key] = min(allowed) if allowed else None
+        changed_products.add(key)
+    if changed_products != set(price_updates):
+        raise ValueError("A retail price update refers to a product not in the live catalog.")
+    print(f"Цены обновлены: {applied} вариантов, {len(changed_products)} карточек.")
 
     if OUT.exists():
         shutil.rmtree(OUT)
