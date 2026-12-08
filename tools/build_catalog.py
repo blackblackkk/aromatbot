@@ -5,7 +5,7 @@
 Без аргумента берёт самый большой .xlsx из папки catalog/.
 Результат: webapp/data/catalog.json (список для сетки и поиска),
 webapp/data/p/N.json (объёмы, фото, описания) и webapp/data/shop.json (настройки магазина).
-Наценка и округление цен берутся из shop.json, поэтому приложение и бот видят одни и те же цены.
+Наценка и базовое округление берутся из shop.json. Итоговые цены округляются вверх до десятков.
 """
 import gzip
 import hashlib
@@ -162,6 +162,25 @@ def main(path: Path) -> None:
     if changed_products != set(price_updates):
         raise ValueError("A retail price update refers to a product not in the live catalog.")
     print(f"Цены обновлены: {applied} вариантов, {len(changed_products)} карточек.")
+
+    # Round final retail prices after manual markup floors, without changing
+    # variant positions or the checked source snapshot.
+    def round_retail(amount: int) -> int:
+        return (amount + 9) // 10 * 10
+
+    rounded = 0
+    for row in items:
+        key, chunk = str(row[0]), row[6]
+        options = details[chunk][key]["v"]
+        for option in options:
+            final = round_retail(option[1])
+            rounded += final != option[1]
+            old = round_retail(option[2]) if option[2] is not None else None
+            option[1:] = final, old if old is not None and old > final else None
+        row[4] = min(v[1] for v in options)
+        if key in min3:
+            min3[key] = min((v[1] for v in options if allows_volume(v[0])), default=None)
+    print(f"Округлены до десятков: {rounded} вариантов.")
 
     if OUT.exists():
         shutil.rmtree(OUT)
