@@ -1,4 +1,5 @@
 import website
+import nota_api
 import reminders
 import secrets
 import time
@@ -70,8 +71,9 @@ async def manage(request):
     return web.json_response({"id":key})
 
 def application(promo_handler=None):
-    app = web.Application(middlewares=[cors])
+    app = web.Application(middlewares=[nota_api.cors,cors])
     website.register(app)
+    nota_api.register(app)
     if promo_handler is not None:
         app.router.add_post("/api/telegram/promo-order", promo_handler)
     app.router.add_post("/api/visit",handle)
