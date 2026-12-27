@@ -115,7 +115,7 @@ def validate(data, catalog):
     if type(data.get("total")) is not int or data["total"] != total:
         raise Rejected(409, "catalog_changed")
     order.update(items=lines, total=total, count=count)
-    number = "N-" + key[:12].upper()
+    number = "N-" + key.upper()
     lines = sorted(lines, key=lambda x:(x[0],x[1]))
     message = [f"🛍 Нота в ноту · заказ №{number}", "Парфюмерные копии во флаконах", ""]
     message.extend(f"{brand} {name} — {variant}, {qty} × {price} ₽ = {price * qty} ₽" for _,variant,brand,name,price,qty in lines)
