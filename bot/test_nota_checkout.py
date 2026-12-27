@@ -31,6 +31,7 @@ class NotaCheckout(unittest.TestCase):
             orders.catalog_from_json(self.raw,"0"*64)
     def test_one_bottle(self):
         _,_,_,text,receipt = self.validate()
+        self.assertEqual(receipt["order"],"N-"+"A"*32)
         self.assertEqual(receipt["itemsTotal"],3000)
         self.assertEqual(receipt["shipping"],"quote")
         self.assertEqual(receipt["payment"],"not_paid")
