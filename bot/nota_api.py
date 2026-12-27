@@ -34,6 +34,9 @@ def settings():
     receipt_db = os.getenv("NOTA_ORDER_DB","")
     if not Path(path).is_absolute() or not Path(receipt_db).is_absolute() or not Path(receipt_db).parent.is_dir() or Path(receipt_db).resolve() == Path(db.DB_PATH).resolve():
         raise ValueError("Nota checkout paths not configured")
+    parent = Path(receipt_db).parent
+    if not os.access(parent,os.W_OK) or (Path(receipt_db).exists() and (not Path(receipt_db).is_file() or not os.access(receipt_db,os.W_OK))):
+        raise ValueError("Nota receipt store unavailable")
     return load_catalog(path,sha), receipt_db, sha
 
 def database_reserve(path, key, fingerprint, phone_key, receipt):
